@@ -11,6 +11,26 @@ data class LandmarkPoint(
 )
 
 /**
+ * Pretrained MediaPipe neural network model tiers bundled offline in assets/.
+ */
+enum class PoseModelTier(
+    val label: String,
+    val assetPath: String,
+    val description: String,
+) {
+    FULL(
+        label = "FULL",
+        assetPath = "pose_landmarker_full.task",
+        description = "9.0 MB BlazePose Full · High accuracy 3D weights",
+    ),
+    LITE(
+        label = "LITE",
+        assetPath = "pose_landmarker_lite.task",
+        description = "5.6 MB BlazePose Lite · Ultra-fast battery saver",
+    ),
+}
+
+/**
  * MediaPipe Pose landmark indices used across our biomechanics engine.
  */
 object PoseLandmarkIndex {
@@ -63,7 +83,9 @@ object PoseLandmarkIndex {
 
 enum class ExerciseType(
     val displayName: String,
+    val shortName: String,
     val muscleGroup: String,
+    val difficultyLevel: Int, // 1..3
     val idealCue: String,
     val targetAngleSummary: String,
     val checkpoints: List<String>,
@@ -71,101 +93,168 @@ enum class ExerciseType(
 ) {
     PUSH_UP(
         displayName = "Push-Ups",
+        shortName = "Push",
         muscleGroup = "Chest · Triceps · Core",
-        idealCue = "Keep body straight and lower chest until elbows hit ~90°",
-        targetAngleSummary = "Elbow: 165° top → 85° bottom · Body: >160°",
+        difficultyLevel = 2,
+        idealCue = "Keep a smooth line and lower your chest naturally",
+        targetAngleSummary = "Elbow ≤112° bottom · ≥145° top",
         checkpoints = listOf(
-            "Straight line from shoulders through hips to ankles",
-            "Lower until elbow angle reaches 90° or below",
-            "Full lockout at the top without shrugging",
+            "Relaxed straight torso from shoulders to ankles",
+            "Bend elbows comfortably below ~110°",
+            "Smooth press back up without rushing",
         ),
     ),
     SQUAT(
         displayName = "Squats",
+        shortName = "Squat",
         muscleGroup = "Quads · Glutes · Core",
-        idealCue = "Sit hips back, chest tall, knees tracking over toes",
-        targetAngleSummary = "Knee: 170° top → 90° bottom · Torso lean <40°",
+        difficultyLevel = 1,
+        idealCue = "Sit hips back, chest tall, knees comfy over toes",
+        targetAngleSummary = "Knee ≤118° bottom · ≥148° top",
         checkpoints = listOf(
-            "Reach parallel (knee angle ≤ 100°)",
-            "Avoid rounding or leaning excessively forward",
-            "Keep knees aligned — prevent inward cave-in",
+            "Drop hips down to a comfortable depth",
+            "Keep chest proud through the movement",
+            "Track knees gently over your feet",
         ),
     ),
     PLANK(
         displayName = "Plank",
+        shortName = "Plank",
         muscleGroup = "Core · Shoulders · Glutes",
-        idealCue = "Hold a rigid straight line without sagging hips",
-        targetAngleSummary = "Shoulder-Hip-Ankle: 165°–180°",
+        difficultyLevel = 1,
+        idealCue = "Breathe steady and hold a strong natural line",
+        targetAngleSummary = "Body line 148°–180°",
         checkpoints = listOf(
-            "Engage glutes to stop hips from dropping",
-            "Keep hips low — avoid piking upward",
-            "Stack shoulders above elbows",
+            "Lightly brace core and glutes",
+            "Keep neck relaxed looking at the floor",
+            "Avoid letting hips drop too low",
         ),
         isHoldExercise = true,
     ),
     LUNGE(
         displayName = "Lunges",
+        shortName = "Lunge",
         muscleGroup = "Quads · Hamstrings · Glutes",
-        idealCue = "Step long, drop back knee low, keep torso upright",
-        targetAngleSummary = "Front knee: ~90° · Back knee: ~90°",
+        difficultyLevel = 2,
+        idealCue = "Step comfortably and keep torso balanced",
+        targetAngleSummary = "Front knee ≤122° bottom",
         checkpoints = listOf(
-            "Drop until front knee reaches ~90°–105°",
-            "Keep torso upright rather than collapsing forward",
-            "Keep front shin controlled over midfoot",
+            "Controlled dip with front knee steady",
+            "Keep torso tall and relaxed",
+            "Push smoothly back to standing",
         ),
     ),
     JUMPING_JACK(
         displayName = "Jumping Jacks",
+        shortName = "Jacks",
         muscleGroup = "Full Body · Cardio",
-        idealCue = "Reach wrists overhead and hop feet wide smoothly",
-        targetAngleSummary = "Overhead wrists + wide ankle stance",
+        difficultyLevel = 1,
+        idealCue = "Light bounces, hands above shoulders, wide feet",
+        targetAngleSummary = "Overhead wrists · Wide stance",
         checkpoints = listOf(
-            "Bring wrists above shoulders at the top",
-            "Spread feet wider than shoulder width",
-            "Return cleanly to neutral standing position",
+            "Swing hands smoothly overhead",
+            "Hop feet wider than shoulders",
+            "Land softly on the balls of your feet",
         ),
     ),
     BICEP_CURL(
         displayName = "Bicep Curls",
+        shortName = "Curls",
         muscleGroup = "Biceps · Forearms",
-        idealCue = "Pin elbows to your ribs and curl through full range",
-        targetAngleSummary = "Elbow: 160° bottom → 45° top",
+        difficultyLevel = 1,
+        idealCue = "Smooth curls with elbows close to your sides",
+        targetAngleSummary = "Elbow ≥138° bottom · ≤68° top",
         checkpoints = listOf(
-            "Full extension at the bottom",
-            "Squeeze wrists near shoulders at the top",
-            "Avoid swinging elbows forward or leaning back",
+            "Extend arms smoothly at the bottom",
+            "Curl hands toward shoulders at top",
+            "Minimize heavy torso swinging",
         ),
     ),
     SHOULDER_PRESS(
         displayName = "Shoulder Press",
+        shortName = "Press",
         muscleGroup = "Deltoids · Triceps · Core",
-        idealCue = "Press symmetrically overhead without arching your back",
-        targetAngleSummary = "Elbow: 85° start → 165° lockout",
+        difficultyLevel = 2,
+        idealCue = "Press smoothly overhead keeping both sides balanced",
+        targetAngleSummary = "Elbow ≤110° start · ≥146° top",
         checkpoints = listOf(
-            "Press both arms evenly to full lockout",
-            "Keep ribs down and torso vertical",
-            "Lower under control back to ear/shoulder height",
+            "Drive arms evenly upward",
+            "Keep ribs down and core lightly braced",
+            "Lower under control back to start",
         ),
     ),
     BURPEE(
         displayName = "Burpees",
+        shortName = "Burpee",
         muscleGroup = "Full Body · Conditioning",
-        idealCue = "Flow smoothly: squat down, hit plank, return, jump up",
-        targetAngleSummary = "Standing → Plank → Standing/Jump",
+        difficultyLevel = 3,
+        idealCue = "Flow smoothly: squat → plank → stand tall",
+        targetAngleSummary = "Standing → Plank → Standing",
         checkpoints = listOf(
-            "Reach a full straight-body plank position",
-            "Stand all the way up and finish tall",
-            "Maintain steady rhythm without rushing form",
+            "Hit a brief plank position on the floor",
+            "Step or hop feet smoothly back in",
+            "Finish tall with a controlled rhythm",
         ),
     ),
+}
+
+data class WorkoutProgram(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val durationMinutes: Int,
+    val intensityTag: String,
+    val exercises: List<ExerciseType>,
+    val primaryExercise: ExerciseType,
+)
+
+object CuratedPrograms {
+    val ALL: List<WorkoutProgram> = listOf(
+        WorkoutProgram(
+            id = "daily_ignition",
+            title = "Daily Ignition",
+            subtitle = "Balanced full-body primer tuned for real camera tracking",
+            durationMinutes = 8,
+            intensityTag = "FEATURED",
+            exercises = listOf(ExerciseType.PUSH_UP, ExerciseType.SQUAT, ExerciseType.PLANK),
+            primaryExercise = ExerciseType.PUSH_UP,
+        ),
+        WorkoutProgram(
+            id = "upper_flow",
+            title = "Upper Flow",
+            subtitle = "Push, press & curl circuit for clean shoulder mechanics",
+            durationMinutes = 10,
+            intensityTag = "STRENGTH",
+            exercises = listOf(ExerciseType.PUSH_UP, ExerciseType.SHOULDER_PRESS, ExerciseType.BICEP_CURL),
+            primaryExercise = ExerciseType.SHOULDER_PRESS,
+        ),
+        WorkoutProgram(
+            id = "leg_engine",
+            title = "Leg Engine",
+            subtitle = "Deep squat & lunge stability builder for indoor or grass",
+            durationMinutes = 9,
+            intensityTag = "LOWER BODY",
+            exercises = listOf(ExerciseType.SQUAT, ExerciseType.LUNGE),
+            primaryExercise = ExerciseType.SQUAT,
+        ),
+        WorkoutProgram(
+            id = "cardio_spark",
+            title = "Cardio Spark",
+            subtitle = "High-energy conditioning with jumping jacks & burpees",
+            durationMinutes = 6,
+            intensityTag = "HIIT",
+            exercises = listOf(ExerciseType.JUMPING_JACK, ExerciseType.BURPEE),
+            primaryExercise = ExerciseType.JUMPING_JACK,
+        ),
+    )
 }
 
 enum class RepPhase(val label: String) {
     READY("READY"),
     UP("TOP"),
     DESCENDING("DOWN"),
-    BOTTOM("BOTTOM"),
-    ASCENDING("UP"),
+    BOTTOM("PEAK"),
+    ASCENDING("DRIVE"),
     HOLDING("HOLD"),
 }
 
@@ -187,23 +276,23 @@ enum class SurfaceType(
 ) {
     GRASS(
         label = "GRASS",
-        tip = "Grass detected — widen stance slightly for uneven ground stability.",
+        tip = "Grass detected — widen your stance slightly for natural grip.",
     ),
     TRACK_OUTDOOR(
         label = "OUTDOOR",
-        tip = "Outdoor surface detected — good traction for dynamic drills.",
+        tip = "Outdoor surface detected — great lighting for pose tracking.",
     ),
     INDOOR_FLOOR(
         label = "INDOOR",
-        tip = "Indoor floor/mat detected — stable surface for controlled reps.",
+        tip = "Indoor floor detected — stable footing for controlled reps.",
     ),
     LOW_LIGHT(
         label = "LOW LIGHT",
-        tip = "Lighting is dim — face a brighter light source for sharper tracking.",
+        tip = "Dim lighting — face a window or lamp for sharper landmarks.",
     ),
     UNKNOWN(
         label = "SURFACE",
-        tip = "Point the camera so your full body and ground are visible.",
+        tip = "Show your full body & floor for automatic surface calibration.",
     ),
 }
 

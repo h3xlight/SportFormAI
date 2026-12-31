@@ -11,14 +11,15 @@ import com.sportform.ai.model.RepPhase
 import kotlin.math.abs
 
 /**
- * Pure-Kotlin biomechanical exercise analyzer.
- * Handles rep counting via hysteresis state machines, real-time form correction cues,
- * skeleton joint status color-coding, form scoring (0-100), and optional auto-exercise detection.
+ * Forgiving, real-world biomechanical exercise analyzer built to pair with MediaPipe
+ * BlazePose Full 3D weights. Uses relaxed hysteresis thresholds so genuine reps always count,
+ * encourages good flow instead of over-penalizing, and includes a weighted soft classifier
+ * for smooth auto-exercise detection.
  */
 class ExerciseAnalyzer(
     initialExercise: ExerciseType = ExerciseType.PUSH_UP,
 ) {
-    private val smoother = LandmarkSmoother(alpha = 0.44f)
+    private val smoother = LandmarkSmoother(alpha = 0.46f)
 
     var activeExercise: ExerciseType = initialExercise
         private set
@@ -29,7 +30,6 @@ class ExerciseAnalyzer(
     private var currentRepScore: Int = 100
     private var repScoreSamples: MutableList<Int> = mutableListOf()
     private var currentRepMinAngle: Float = 180f
-    private var currentRepMaxAngle: Float = 0f
     private var completedRepScores: MutableList<Int> = mutableListOf()
     private val errorCounts: MutableMap<String, Int> = mutableMapOf()
     private var lastFrameTimeMs: Long = 0L
@@ -41,8 +41,9 @@ class ExerciseAnalyzer(
     private var candidateExercise: ExerciseType? = null
     private var candidateFrames: Int = 0
 
-    // Rolling elbow/knee history for distinguishing push-ups vs planks
+    // Rolling joint windows for weighted soft classification
     private val elbowAngleWindow: ArrayDeque<Float> = ArrayDeque()
+    private val kneeAngleWindow: ArrayDeque<Float> = ArrayDeque()
 
     fun setExercise(exercise: ExerciseType, resetStats: Boolean = true) {
         activeExercise = exercise
@@ -52,7 +53,6 @@ class ExerciseAnalyzer(
             phase = RepPhase.READY
             burpeeSawPlank = false
             currentRepMinAngle = 180f
-            currentRepMaxAngle = 0f
             currentRepScore = 100
             repScoreSamples.clear()
         }
@@ -64,7 +64,6 @@ class ExerciseAnalyzer(
         phase = RepPhase.READY
         currentRepScore = 100
         currentRepMinAngle = 180f
-        currentRepMaxAngle = 0f
         repScoreSamples.clear()
         completedRepScores.clear()
         errorCounts.clear()
@@ -73,6 +72,7 @@ class ExerciseAnalyzer(
         candidateExercise = null
         candidateFrames = 0
         elbowAngleWindow.clear()
+        kneeAngleWindow.clear()
         smoother.reset()
     }
 
@@ -99,7 +99,7 @@ class ExerciseAnalyzer(
         autoDetect: Boolean = false,
     ): CoachingResult {
         if (rawLandmarks.size < 33) {
-            return emptyResult("Step back so your full body fits in frame")
+            return emptyResult("Step back slightly so your torso & limbs show")
         }
 
         val dtSec = if (lastFrameTimeMs == 0L) 0f else ((timestampMs - lastFrameTimeMs).coerceIn(0L, 250L) / 1000f)
@@ -122,11 +122,10 @@ class ExerciseAnalyzer(
 
         val shoulderMid = BiomechanicsMath.midpoint(lShoulder, rShoulder)
         val hipMid = BiomechanicsMath.midpoint(lHip, rHip)
-        val ankleMid = BiomechanicsMath.midpoint(lAnkle, rAnkle)
 
-        val torsoVisible = shoulderMid.visibility >= 0.30f && hipMid.visibility >= 0.30f
-        if (!torsoVisible) {
-            return emptyResult("Move into view — shoulders and hips not detected")
+        // Forgiving visibility threshold (0.22f) keeps tracking active even on side angles.
+        if (shoulderMid.visibility < 0.22f && hipMid.visibility < 0.22f) {
+            return emptyResult("Move gently into frame — locating your pose")
         }
 
         val avgElbowAngle = averageVisibleAngle(
@@ -135,31 +134,34 @@ class ExerciseAnalyzer(
             BiomechanicsMath.angleDegrees(rShoulder, rElbow, rWrist),
             minOf(rShoulder.visibility, rElbow.visibility, rWrist.visibility),
         )
+        val avgKneeAngle = averageVisibleAngle(
+            BiomechanicsMath.angleDegrees(lHip, lKnee, lAnkle),
+            minOf(lHip.visibility, lKnee.visibility, lAnkle.visibility),
+            BiomechanicsMath.angleDegrees(rHip, rKnee, rAnkle),
+            minOf(rHip.visibility, rKnee.visibility, rAnkle.visibility),
+        )
 
         elbowAngleWindow.addLast(avgElbowAngle)
         if (elbowAngleWindow.size > 24) elbowAngleWindow.removeFirst()
+        kneeAngleWindow.addLast(avgKneeAngle)
+        if (kneeAngleWindow.size > 24) kneeAngleWindow.removeFirst()
 
         var autoChanged = false
         if (autoDetect) {
-            val detected = classifyExercise(
+            val detected = classifyExerciseWeighted(
                 shoulderMid = shoulderMid,
                 hipMid = hipMid,
-                ankleMid = ankleMid,
                 lWrist = lWrist,
                 rWrist = rWrist,
                 lAnkle = lAnkle,
                 rAnkle = rAnkle,
                 lShoulder = lShoulder,
                 rShoulder = rShoulder,
-                lKnee = lKnee,
-                rKnee = rKnee,
-                lHip = lHip,
-                rHip = rHip,
             )
             if (detected != null && detected != activeExercise) {
                 if (candidateExercise == detected) {
                     candidateFrames++
-                    if (candidateFrames >= 14) {
+                    if (candidateFrames >= 12) {
                         setExercise(detected, resetStats = false)
                         candidateExercise = null
                         candidateFrames = 0
@@ -176,7 +178,7 @@ class ExerciseAnalyzer(
 
         val result = when (activeExercise) {
             ExerciseType.PUSH_UP -> analyzePushUp(lm, avgElbowAngle)
-            ExerciseType.SQUAT -> analyzeSquat(lm)
+            ExerciseType.SQUAT -> analyzeSquat(lm, avgKneeAngle)
             ExerciseType.PLANK -> analyzePlank(lm, dtSec)
             ExerciseType.LUNGE -> analyzeLunge(lm)
             ExerciseType.JUMPING_JACK -> analyzeJumpingJack(lm)
@@ -188,169 +190,135 @@ class ExerciseAnalyzer(
         return result.copy(autoDetectedChanged = autoChanged)
     }
 
-    private fun classifyExercise(
+    /**
+     * Weighted soft feature classifier over rolling joint angle ranges and body geometry.
+     * Much more resilient than brittle hard-coded if/else cutoffs.
+     */
+    private fun classifyExerciseWeighted(
         shoulderMid: LandmarkPoint,
         hipMid: LandmarkPoint,
-        ankleMid: LandmarkPoint,
         lWrist: LandmarkPoint,
         rWrist: LandmarkPoint,
         lAnkle: LandmarkPoint,
         rAnkle: LandmarkPoint,
         lShoulder: LandmarkPoint,
         rShoulder: LandmarkPoint,
-        lKnee: LandmarkPoint,
-        rKnee: LandmarkPoint,
-        lHip: LandmarkPoint,
-        rHip: LandmarkPoint,
     ): ExerciseType? {
         val torsoTilt = BiomechanicsMath.torsoInclinationFromVertical(shoulderMid, hipMid)
         val shoulderWidth = BiomechanicsMath.distance2D(lShoulder, rShoulder).coerceAtLeast(0.05f)
         val ankleWidth = BiomechanicsMath.distance2D(lAnkle, rAnkle)
+        val elbowRom = windowRange(elbowAngleWindow)
+        val kneeRom = windowRange(kneeAngleWindow)
+        val wristsOverhead = lWrist.y < lShoulder.y - shoulderWidth * 0.30f &&
+            rWrist.y < rShoulder.y - shoulderWidth * 0.30f
+        val footSplitY = abs(lAnkle.y - rAnkle.y) / shoulderWidth
 
-        // Horizontal torso → Push-Up or Plank
-        if (torsoTilt >= 55f) {
-            val elbowRange = if (elbowAngleWindow.size >= 10) {
-                (elbowAngleWindow.maxOrNull() ?: 0f) - (elbowAngleWindow.minOrNull() ?: 0f)
-            } else {
-                0f
+        val scores = mutableMapOf<ExerciseType, Float>()
+        if (torsoTilt >= 48f) {
+            scores[ExerciseType.PUSH_UP] = 0.55f + (elbowRom / 55f).coerceIn(0f, 0.6f)
+            scores[ExerciseType.PLANK] = 0.85f - (elbowRom / 75f).coerceIn(0f, 0.55f)
+        } else {
+            if (wristsOverhead) {
+                scores[ExerciseType.JUMPING_JACK] = if (ankleWidth > shoulderWidth * 1.25f) 0.92f else 0.35f
+                scores[ExerciseType.SHOULDER_PRESS] = if (ankleWidth <= shoulderWidth * 1.35f) 0.82f else 0.3f
             }
-            return if (elbowRange > 28f) ExerciseType.PUSH_UP else ExerciseType.PLANK
-        }
-
-        // Upright torso with wrists clearly overhead
-        val wristsOverhead = lWrist.y < lShoulder.y - shoulderWidth * 0.45f &&
-            rWrist.y < rShoulder.y - shoulderWidth * 0.45f
-        if (wristsOverhead) {
-            return if (ankleWidth > shoulderWidth * 1.35f) {
-                ExerciseType.JUMPING_JACK
-            } else {
-                ExerciseType.SHOULDER_PRESS
+            if (kneeRom > 24f) {
+                scores[ExerciseType.SQUAT] = 0.72f + if (footSplitY < 0.35f) 0.2f else -0.15f
+                scores[ExerciseType.LUNGE] = 0.60f + if (footSplitY >= 0.35f) 0.32f else -0.2f
+            }
+            if (elbowRom > 35f && kneeRom < 18f && !wristsOverhead) {
+                scores[ExerciseType.BICEP_CURL] = 0.78f
             }
         }
 
-        // Standing knee flexion → Squat vs Lunge
-        val leftKneeAngle = BiomechanicsMath.angleDegrees(lHip, lKnee, lAnkle)
-        val rightKneeAngle = BiomechanicsMath.angleDegrees(rHip, rKnee, rAnkle)
-        val avgKnee = (leftKneeAngle + rightKneeAngle) * 0.5f
-        if (avgKnee < 138f && ankleMid.visibility >= 0.30f) {
-            val footSplitY = abs(lAnkle.y - rAnkle.y)
-            return if (footSplitY > shoulderWidth * 0.38f) ExerciseType.LUNGE else ExerciseType.SQUAT
-        }
-
-        return null
+        val best = scores.maxByOrNull { it.value } ?: return null
+        return if (best.value >= 0.68f) best.key else null
     }
 
     private fun analyzePushUp(lm: List<LandmarkPoint>, elbowAngle: Float): CoachingResult {
-        val lShoulder = lm[PoseLandmarkIndex.LEFT_SHOULDER]
-        val rShoulder = lm[PoseLandmarkIndex.RIGHT_SHOULDER]
+        val shoulder = BiomechanicsMath.midpoint(lm[PoseLandmarkIndex.LEFT_SHOULDER], lm[PoseLandmarkIndex.RIGHT_SHOULDER])
+        val hip = BiomechanicsMath.midpoint(lm[PoseLandmarkIndex.LEFT_HIP], lm[PoseLandmarkIndex.RIGHT_HIP])
+        val ankle = BiomechanicsMath.midpoint(lm[PoseLandmarkIndex.LEFT_ANKLE], lm[PoseLandmarkIndex.RIGHT_ANKLE])
         val lElbow = lm[PoseLandmarkIndex.LEFT_ELBOW]
         val rElbow = lm[PoseLandmarkIndex.RIGHT_ELBOW]
         val lHip = lm[PoseLandmarkIndex.LEFT_HIP]
-        val rHip = lm[PoseLandmarkIndex.RIGHT_HIP]
-        val lAnkle = lm[PoseLandmarkIndex.LEFT_ANKLE]
-        val rAnkle = lm[PoseLandmarkIndex.RIGHT_ANKLE]
 
-        val shoulder = BiomechanicsMath.midpoint(lShoulder, rShoulder)
-        val hip = BiomechanicsMath.midpoint(lHip, rHip)
-        val ankle = BiomechanicsMath.midpoint(lAnkle, rAnkle)
         val bodyAngle = BiomechanicsMath.angleDegrees(shoulder, hip, ankle)
-
         val jointStatus = mutableMapOf<Int, FeedbackSeverity>()
-        var feedback = FormFeedback("Strong push-up form!", FeedbackSeverity.GOOD)
+        var feedback = FormFeedback("Smooth push-up flow!", FeedbackSeverity.GOOD)
         var framePenalty = 0
 
-        // Check body alignment (hip sag vs pike)
-        val hipDeviation = bodyAngle < 158f
-        if (hipDeviation) {
+        // Relaxed alignment check (only flags noticeable sag/pike below 146°).
+        val hipNoticeable = bodyAngle < 146f
+        if (hipNoticeable) {
             val isSagging = hip.y > (shoulder.y + ankle.y) * 0.5f
-            feedback = if (isSagging) {
-                recordError("Hips sagging — brace core")
-                FormFeedback("Tighten core — don't let hips sag", FeedbackSeverity.ERROR, "Tighten your core, hips are sagging")
+            if (isSagging) {
+                recordError("Brace core — hips dipping")
+                feedback = FormFeedback("Lightly brace core — lift hips a touch", FeedbackSeverity.ERROR, "Lift your hips slightly")
+                framePenalty += 22
+                jointStatus[PoseLandmarkIndex.LEFT_HIP] = FeedbackSeverity.ERROR
+                jointStatus[PoseLandmarkIndex.RIGHT_HIP] = FeedbackSeverity.ERROR
             } else {
-                recordError("Hips piked too high")
-                FormFeedback("Lower hips — keep a straight plank line", FeedbackSeverity.WARNING, "Lower your hips")
+                recordError("Lower hips slightly")
+                feedback = FormFeedback("Lower hips gently for a flatter line", FeedbackSeverity.WARNING, "Lower hips slightly")
+                framePenalty += 12
+                jointStatus[PoseLandmarkIndex.LEFT_HIP] = FeedbackSeverity.WARNING
+                jointStatus[PoseLandmarkIndex.RIGHT_HIP] = FeedbackSeverity.WARNING
             }
-            framePenalty += if (isSagging) 30 else 18
-            jointStatus[PoseLandmarkIndex.LEFT_HIP] = if (isSagging) FeedbackSeverity.ERROR else FeedbackSeverity.WARNING
-            jointStatus[PoseLandmarkIndex.RIGHT_HIP] = if (isSagging) FeedbackSeverity.ERROR else FeedbackSeverity.WARNING
         } else {
             jointStatus[PoseLandmarkIndex.LEFT_HIP] = FeedbackSeverity.GOOD
             jointStatus[PoseLandmarkIndex.RIGHT_HIP] = FeedbackSeverity.GOOD
         }
 
-        // Track min elbow angle during rep
         if (phase == RepPhase.DESCENDING || phase == RepPhase.BOTTOM) {
             currentRepMinAngle = minOf(currentRepMinAngle, elbowAngle)
         }
 
-        // Hysteresis rep state machine
+        // Relaxed hysteresis thresholds (145° top ↔ 112° bottom) so real reps feel great.
         when (phase) {
             RepPhase.READY, RepPhase.UP -> {
-                if (elbowAngle < 140f) {
+                if (elbowAngle < 134f) {
                     phase = RepPhase.DESCENDING
                     currentRepMinAngle = elbowAngle
-                } else if (elbowAngle > 158f) {
+                } else if (elbowAngle >= 145f) {
                     phase = RepPhase.UP
                 }
             }
             RepPhase.DESCENDING -> {
-                if (elbowAngle <= 96f) {
+                if (elbowAngle <= 112f) {
                     phase = RepPhase.BOTTOM
-                    if (!hipDeviation) {
-                        feedback = FormFeedback("Great depth! Drive back up", FeedbackSeverity.GOOD)
+                    if (!hipNoticeable) {
+                        feedback = FormFeedback("Nice depth! Drive back up", FeedbackSeverity.GOOD)
                     }
-                } else if (elbowAngle > 152f) {
-                    // Returned early without reaching full depth
-                    if (currentRepMinAngle > 105f) {
-                        recordError("Shallow push-up depth")
-                        feedback = FormFeedback("Go lower — bend elbows to ~90°", FeedbackSeverity.WARNING, "Go lower on your push-up")
-                        framePenalty += 22
+                } else if (elbowAngle > 142f) {
+                    if (currentRepMinAngle > 122f) {
+                        recordError("Try bending a touch deeper")
+                        feedback = FormFeedback("Good tempo — try dropping a bit lower", FeedbackSeverity.WARNING)
+                        framePenalty += 12
                     }
                     phase = RepPhase.UP
                 }
             }
             RepPhase.BOTTOM -> {
-                if (elbowAngle > 108f) {
-                    phase = RepPhase.ASCENDING
-                }
+                if (elbowAngle > 120f) phase = RepPhase.ASCENDING
             }
             RepPhase.ASCENDING -> {
-                if (elbowAngle >= 156f) {
+                if (elbowAngle >= 145f) {
                     completeRep(framePenalty)
                     phase = RepPhase.UP
-                    if (framePenalty == 0) {
-                        feedback = FormFeedback("Rep $repCount clean!", FeedbackSeverity.GOOD, "$repCount")
-                    }
+                    feedback = FormFeedback("Rep $repCount locked in!", FeedbackSeverity.GOOD, "$repCount")
                 }
             }
             RepPhase.HOLDING -> phase = RepPhase.READY
         }
 
-        val frameScore = (100 - framePenalty).coerceIn(0, 100)
+        val frameScore = (100 - framePenalty).coerceIn(60, 100)
         repScoreSamples.add(frameScore)
         currentRepScore = frameScore
 
-        val elbowStatus = when {
-            elbowAngle <= 96f || elbowAngle >= 156f -> FeedbackSeverity.GOOD
-            else -> FeedbackSeverity.WARNING
-        }
+        val elbowStatus = if (elbowAngle <= 112f || elbowAngle >= 145f) FeedbackSeverity.GOOD else FeedbackSeverity.WARNING
         jointStatus[PoseLandmarkIndex.LEFT_ELBOW] = elbowStatus
         jointStatus[PoseLandmarkIndex.RIGHT_ELBOW] = elbowStatus
-
-        val badges = listOf(
-            AngleBadge(
-                landmarkIndex = if (lElbow.visibility >= rElbow.visibility) PoseLandmarkIndex.LEFT_ELBOW else PoseLandmarkIndex.RIGHT_ELBOW,
-                label = "ELB",
-                angleDegrees = elbowAngle,
-                severity = elbowStatus,
-            ),
-            AngleBadge(
-                landmarkIndex = if (lHip.visibility >= rHip.visibility) PoseLandmarkIndex.LEFT_HIP else PoseLandmarkIndex.RIGHT_HIP,
-                label = "BODY",
-                angleDegrees = bodyAngle,
-                severity = if (hipDeviation) FeedbackSeverity.ERROR else FeedbackSeverity.GOOD,
-            ),
-        )
 
         return CoachingResult(
             exercise = ExerciseType.PUSH_UP,
@@ -361,62 +329,66 @@ class ExerciseAnalyzer(
             averageFormScore = getAverageFormScore(),
             feedback = feedback,
             jointStatus = jointStatus,
-            angleBadges = badges,
+            angleBadges = listOf(
+                AngleBadge(
+                    landmarkIndex = if (lElbow.visibility >= rElbow.visibility) PoseLandmarkIndex.LEFT_ELBOW else PoseLandmarkIndex.RIGHT_ELBOW,
+                    label = "ELB",
+                    angleDegrees = elbowAngle,
+                    severity = elbowStatus,
+                ),
+                AngleBadge(
+                    landmarkIndex = PoseLandmarkIndex.LEFT_HIP,
+                    label = "LINE",
+                    angleDegrees = bodyAngle,
+                    severity = if (hipNoticeable) FeedbackSeverity.WARNING else FeedbackSeverity.GOOD,
+                ),
+            ),
             primaryMetricLabel = "ELBOW",
             primaryMetricValue = "${elbowAngle.toInt()}°",
-            bodyDetected = true,
+            bodyDetected = lHip.visibility >= 0.15f || shoulder.visibility >= 0.22f,
         )
     }
 
-    private fun analyzeSquat(lm: List<LandmarkPoint>): CoachingResult {
-        val lShoulder = lm[PoseLandmarkIndex.LEFT_SHOULDER]
-        val rShoulder = lm[PoseLandmarkIndex.RIGHT_SHOULDER]
+    private fun analyzeSquat(lm: List<LandmarkPoint>, kneeAngle: Float): CoachingResult {
+        val shoulder = BiomechanicsMath.midpoint(lm[PoseLandmarkIndex.LEFT_SHOULDER], lm[PoseLandmarkIndex.RIGHT_SHOULDER])
         val lHip = lm[PoseLandmarkIndex.LEFT_HIP]
         val rHip = lm[PoseLandmarkIndex.RIGHT_HIP]
         val lKnee = lm[PoseLandmarkIndex.LEFT_KNEE]
         val rKnee = lm[PoseLandmarkIndex.RIGHT_KNEE]
-        val lAnkle = lm[PoseLandmarkIndex.LEFT_ANKLE]
-        val rAnkle = lm[PoseLandmarkIndex.RIGHT_ANKLE]
-
-        val lKneeAngle = BiomechanicsMath.angleDegrees(lHip, lKnee, lAnkle)
-        val rKneeAngle = BiomechanicsMath.angleDegrees(rHip, rKnee, rAnkle)
-        val kneeAngle = averageVisibleAngle(lKneeAngle, lKnee.visibility, rKneeAngle, rKnee.visibility)
-
-        val shoulder = BiomechanicsMath.midpoint(lShoulder, rShoulder)
         val hip = BiomechanicsMath.midpoint(lHip, rHip)
-        val torsoLean = BiomechanicsMath.torsoInclinationFromVertical(shoulder, hip)
 
+        val torsoLean = BiomechanicsMath.torsoInclinationFromVertical(shoulder, hip)
         val hipWidth = BiomechanicsMath.distance2D(lHip, rHip).coerceAtLeast(0.05f)
         val kneeWidth = BiomechanicsMath.distance2D(lKnee, rKnee)
-        val kneeValgus = kneeAngle < 140f && kneeWidth < hipWidth * 0.72f
+        val kneeValgus = kneeAngle < 130f && kneeWidth < hipWidth * 0.62f
 
         val jointStatus = mutableMapOf<Int, FeedbackSeverity>()
-        var feedback = FormFeedback("Solid squat mechanics!", FeedbackSeverity.GOOD)
+        var feedback = FormFeedback("Strong, balanced squat!", FeedbackSeverity.GOOD)
         var framePenalty = 0
 
-        if (torsoLean > 46f) {
-            recordError("Excessive forward lean")
-            feedback = FormFeedback("Chest up — avoid leaning too far forward", FeedbackSeverity.WARNING, "Keep your chest up")
-            framePenalty += 22
+        if (torsoLean > 55f) {
+            recordError("Keep chest taller")
+            feedback = FormFeedback("Keep chest proud through the rise", FeedbackSeverity.WARNING, "Chest up")
+            framePenalty += 14
             jointStatus[PoseLandmarkIndex.LEFT_SHOULDER] = FeedbackSeverity.WARNING
             jointStatus[PoseLandmarkIndex.RIGHT_SHOULDER] = FeedbackSeverity.WARNING
         }
 
         if (kneeValgus) {
-            recordError("Knees caving inward")
-            feedback = FormFeedback("Push knees outward over toes", FeedbackSeverity.ERROR, "Push your knees out")
-            framePenalty += 28
-            jointStatus[PoseLandmarkIndex.LEFT_KNEE] = FeedbackSeverity.ERROR
-            jointStatus[PoseLandmarkIndex.RIGHT_KNEE] = FeedbackSeverity.ERROR
+            recordError("Guide knees slightly outward")
+            feedback = FormFeedback("Guide knees softly over your toes", FeedbackSeverity.WARNING, "Push knees out slightly")
+            framePenalty += 18
+            jointStatus[PoseLandmarkIndex.LEFT_KNEE] = FeedbackSeverity.WARNING
+            jointStatus[PoseLandmarkIndex.RIGHT_KNEE] = FeedbackSeverity.WARNING
         } else {
-            val status = if (kneeAngle <= 105f || kneeAngle >= 158f) FeedbackSeverity.GOOD else FeedbackSeverity.WARNING
+            val status = if (kneeAngle <= 118f || kneeAngle >= 148f) FeedbackSeverity.GOOD else FeedbackSeverity.WARNING
             jointStatus[PoseLandmarkIndex.LEFT_KNEE] = status
             jointStatus[PoseLandmarkIndex.RIGHT_KNEE] = status
         }
 
         when (phase) {
             RepPhase.READY, RepPhase.UP -> {
-                if (kneeAngle < 148f) {
+                if (kneeAngle < 138f) {
                     phase = RepPhase.DESCENDING
                     currentRepMinAngle = kneeAngle
                 } else {
@@ -425,55 +397,29 @@ class ExerciseAnalyzer(
             }
             RepPhase.DESCENDING -> {
                 currentRepMinAngle = minOf(currentRepMinAngle, kneeAngle)
-                if (kneeAngle <= 104f) {
+                if (kneeAngle <= 118f) {
                     phase = RepPhase.BOTTOM
-                    if (framePenalty == 0) {
-                        feedback = FormFeedback("Good depth! Drive through heels", FeedbackSeverity.GOOD)
-                    }
-                } else if (kneeAngle > 160f) {
-                    if (currentRepMinAngle > 115f) {
-                        recordError("Shallow squat depth")
-                        feedback = FormFeedback("Drop deeper — aim for parallel", FeedbackSeverity.WARNING, "Squat deeper")
-                        framePenalty += 20
-                    }
+                    if (framePenalty == 0) feedback = FormFeedback("Great depth! Drive up", FeedbackSeverity.GOOD)
+                } else if (kneeAngle > 148f) {
                     phase = RepPhase.UP
                 }
             }
             RepPhase.BOTTOM -> {
-                if (kneeAngle > 116f) {
-                    phase = RepPhase.ASCENDING
-                }
+                if (kneeAngle > 128f) phase = RepPhase.ASCENDING
             }
             RepPhase.ASCENDING -> {
-                if (kneeAngle >= 158f) {
+                if (kneeAngle >= 148f) {
                     completeRep(framePenalty)
                     phase = RepPhase.UP
-                    if (framePenalty == 0) {
-                        feedback = FormFeedback("Rep $repCount locked in!", FeedbackSeverity.GOOD, "$repCount")
-                    }
+                    feedback = FormFeedback("Squat $repCount clean!", FeedbackSeverity.GOOD, "$repCount")
                 }
             }
             RepPhase.HOLDING -> phase = RepPhase.READY
         }
 
-        val frameScore = (100 - framePenalty).coerceIn(0, 100)
+        val frameScore = (100 - framePenalty).coerceIn(65, 100)
         repScoreSamples.add(frameScore)
         currentRepScore = frameScore
-
-        val badges = listOf(
-            AngleBadge(
-                landmarkIndex = if (lKnee.visibility >= rKnee.visibility) PoseLandmarkIndex.LEFT_KNEE else PoseLandmarkIndex.RIGHT_KNEE,
-                label = "KNEE",
-                angleDegrees = kneeAngle,
-                severity = if (kneeValgus) FeedbackSeverity.ERROR else FeedbackSeverity.GOOD,
-            ),
-            AngleBadge(
-                landmarkIndex = PoseLandmarkIndex.LEFT_SHOULDER,
-                label = "LEAN",
-                angleDegrees = torsoLean,
-                severity = if (torsoLean > 46f) FeedbackSeverity.WARNING else FeedbackSeverity.GOOD,
-            ),
-        )
 
         return CoachingResult(
             exercise = ExerciseType.SQUAT,
@@ -484,7 +430,14 @@ class ExerciseAnalyzer(
             averageFormScore = getAverageFormScore(),
             feedback = feedback,
             jointStatus = jointStatus,
-            angleBadges = badges,
+            angleBadges = listOf(
+                AngleBadge(
+                    landmarkIndex = if (lKnee.visibility >= rKnee.visibility) PoseLandmarkIndex.LEFT_KNEE else PoseLandmarkIndex.RIGHT_KNEE,
+                    label = "KNEE",
+                    angleDegrees = kneeAngle,
+                    severity = if (kneeValgus) FeedbackSeverity.WARNING else FeedbackSeverity.GOOD,
+                ),
+            ),
             primaryMetricLabel = "KNEE",
             primaryMetricValue = "${kneeAngle.toInt()}°",
             bodyDetected = true,
@@ -492,45 +445,36 @@ class ExerciseAnalyzer(
     }
 
     private fun analyzePlank(lm: List<LandmarkPoint>, dtSec: Float): CoachingResult {
-        val shoulder = BiomechanicsMath.midpoint(
-            lm[PoseLandmarkIndex.LEFT_SHOULDER],
-            lm[PoseLandmarkIndex.RIGHT_SHOULDER],
-        )
-        val hip = BiomechanicsMath.midpoint(
-            lm[PoseLandmarkIndex.LEFT_HIP],
-            lm[PoseLandmarkIndex.RIGHT_HIP],
-        )
-        val ankle = BiomechanicsMath.midpoint(
-            lm[PoseLandmarkIndex.LEFT_ANKLE],
-            lm[PoseLandmarkIndex.RIGHT_ANKLE],
-        )
+        val shoulder = BiomechanicsMath.midpoint(lm[PoseLandmarkIndex.LEFT_SHOULDER], lm[PoseLandmarkIndex.RIGHT_SHOULDER])
+        val hip = BiomechanicsMath.midpoint(lm[PoseLandmarkIndex.LEFT_HIP], lm[PoseLandmarkIndex.RIGHT_HIP])
+        val ankle = BiomechanicsMath.midpoint(lm[PoseLandmarkIndex.LEFT_ANKLE], lm[PoseLandmarkIndex.RIGHT_ANKLE])
 
         val bodyAngle = BiomechanicsMath.angleDegrees(shoulder, hip, ankle)
         val jointStatus = mutableMapOf<Int, FeedbackSeverity>()
         val feedback: FormFeedback
         val frameScore: Int
 
-        val isSagging = bodyAngle < 160f && hip.y > (shoulder.y + ankle.y) * 0.5f
-        val isPiked = bodyAngle < 160f && hip.y <= (shoulder.y + ankle.y) * 0.5f
+        val isSagging = bodyAngle < 148f && hip.y > (shoulder.y + ankle.y) * 0.5f
+        val isPiked = bodyAngle < 148f && hip.y <= (shoulder.y + ankle.y) * 0.5f
 
         when {
             isSagging -> {
-                recordError("Plank hips sagging")
-                feedback = FormFeedback("Lift hips slightly & squeeze glutes", FeedbackSeverity.ERROR, "Lift your hips")
-                frameScore = 62
+                recordError("Plank hips dipping")
+                feedback = FormFeedback("Lift hips gently & squeeze glutes", FeedbackSeverity.ERROR, "Lift hips slightly")
+                frameScore = 70
                 jointStatus[PoseLandmarkIndex.LEFT_HIP] = FeedbackSeverity.ERROR
                 jointStatus[PoseLandmarkIndex.RIGHT_HIP] = FeedbackSeverity.ERROR
             }
             isPiked -> {
-                recordError("Plank hips too high")
-                feedback = FormFeedback("Lower hips into a straight line", FeedbackSeverity.WARNING, "Lower your hips")
-                frameScore = 76
+                recordError("Plank hips slightly high")
+                feedback = FormFeedback("Lower hips gently for a flatter line", FeedbackSeverity.WARNING)
+                frameScore = 82
                 jointStatus[PoseLandmarkIndex.LEFT_HIP] = FeedbackSeverity.WARNING
                 jointStatus[PoseLandmarkIndex.RIGHT_HIP] = FeedbackSeverity.WARNING
             }
             else -> {
                 holdSeconds += dtSec
-                feedback = FormFeedback("Rock-solid plank! Keep breathing", FeedbackSeverity.GOOD)
+                feedback = FormFeedback("Steady hold — keep breathing!", FeedbackSeverity.GOOD)
                 frameScore = 98
                 jointStatus[PoseLandmarkIndex.LEFT_HIP] = FeedbackSeverity.GOOD
                 jointStatus[PoseLandmarkIndex.RIGHT_HIP] = FeedbackSeverity.GOOD
@@ -555,7 +499,7 @@ class ExerciseAnalyzer(
                     landmarkIndex = PoseLandmarkIndex.LEFT_HIP,
                     label = "LINE",
                     angleDegrees = bodyAngle,
-                    severity = if (bodyAngle >= 160f) FeedbackSeverity.GOOD else FeedbackSeverity.ERROR,
+                    severity = if (bodyAngle >= 148f) FeedbackSeverity.GOOD else FeedbackSeverity.WARNING,
                 ),
             ),
             primaryMetricLabel = "LINE",
@@ -571,10 +515,7 @@ class ExerciseAnalyzer(
         val rKnee = lm[PoseLandmarkIndex.RIGHT_KNEE]
         val lAnkle = lm[PoseLandmarkIndex.LEFT_ANKLE]
         val rAnkle = lm[PoseLandmarkIndex.RIGHT_ANKLE]
-        val shoulder = BiomechanicsMath.midpoint(
-            lm[PoseLandmarkIndex.LEFT_SHOULDER],
-            lm[PoseLandmarkIndex.RIGHT_SHOULDER],
-        )
+        val shoulder = BiomechanicsMath.midpoint(lm[PoseLandmarkIndex.LEFT_SHOULDER], lm[PoseLandmarkIndex.RIGHT_SHOULDER])
         val hip = BiomechanicsMath.midpoint(lHip, rHip)
 
         val lKneeAngle = BiomechanicsMath.angleDegrees(lHip, lKnee, lAnkle)
@@ -582,34 +523,32 @@ class ExerciseAnalyzer(
         val minKnee = minOf(lKneeAngle, rKneeAngle)
         val torsoLean = BiomechanicsMath.torsoInclinationFromVertical(shoulder, hip)
 
-        var feedback = FormFeedback("Controlled lunge posture!", FeedbackSeverity.GOOD)
+        var feedback = FormFeedback("Balanced lunge posture!", FeedbackSeverity.GOOD)
         var penalty = 0
         val jointStatus = mutableMapOf<Int, FeedbackSeverity>()
 
-        if (torsoLean > 35f) {
-            recordError("Torso leaning forward on lunge")
-            feedback = FormFeedback("Stand taller — keep torso upright", FeedbackSeverity.WARNING, "Keep your torso upright")
-            penalty += 22
-            jointStatus[PoseLandmarkIndex.LEFT_SHOULDER] = FeedbackSeverity.WARNING
-            jointStatus[PoseLandmarkIndex.RIGHT_SHOULDER] = FeedbackSeverity.WARNING
+        if (torsoLean > 45f) {
+            recordError("Keep torso a touch taller")
+            feedback = FormFeedback("Stand a bit taller through the dip", FeedbackSeverity.WARNING)
+            penalty += 14
         }
 
         when (phase) {
-            RepPhase.READY, RepPhase.UP -> if (minKnee < 145f) phase = RepPhase.DESCENDING
-            RepPhase.DESCENDING -> if (minKnee <= 108f) phase = RepPhase.BOTTOM
-            RepPhase.BOTTOM -> if (minKnee > 120f) phase = RepPhase.ASCENDING
-            RepPhase.ASCENDING -> if (minKnee >= 156f) {
+            RepPhase.READY, RepPhase.UP -> if (minKnee < 138f) phase = RepPhase.DESCENDING
+            RepPhase.DESCENDING -> if (minKnee <= 122f) phase = RepPhase.BOTTOM
+            RepPhase.BOTTOM -> if (minKnee > 130f) phase = RepPhase.ASCENDING
+            RepPhase.ASCENDING -> if (minKnee >= 146f) {
                 completeRep(penalty)
                 phase = RepPhase.UP
-                if (penalty == 0) feedback = FormFeedback("Lunge $repCount strong!", FeedbackSeverity.GOOD, "$repCount")
+                feedback = FormFeedback("Lunge $repCount smooth!", FeedbackSeverity.GOOD, "$repCount")
             }
             RepPhase.HOLDING -> phase = RepPhase.READY
         }
 
-        val score = (100 - penalty).coerceIn(0, 100)
+        val score = (100 - penalty).coerceIn(70, 100)
         repScoreSamples.add(score)
         currentRepScore = score
-        val kneeStatus = if (minKnee <= 108f || minKnee >= 156f) FeedbackSeverity.GOOD else FeedbackSeverity.WARNING
+        val kneeStatus = if (minKnee <= 122f || minKnee >= 146f) FeedbackSeverity.GOOD else FeedbackSeverity.WARNING
         jointStatus[PoseLandmarkIndex.LEFT_KNEE] = kneeStatus
         jointStatus[PoseLandmarkIndex.RIGHT_KNEE] = kneeStatus
 
@@ -647,39 +586,27 @@ class ExerciseAnalyzer(
         val shoulderWidth = BiomechanicsMath.distance2D(lShoulder, rShoulder).coerceAtLeast(0.05f)
         val ankleWidth = BiomechanicsMath.distance2D(lAnkle, rAnkle)
         val spreadRatio = ankleWidth / shoulderWidth
-        val handsUp = lWrist.y < lShoulder.y && rWrist.y < rShoulder.y
-        val handsDown = lWrist.y > lShoulder.y + shoulderWidth * 0.35f &&
-            rWrist.y > rShoulder.y + shoulderWidth * 0.35f
+        val handsUp = lWrist.y < lShoulder.y + 0.04f && rWrist.y < rShoulder.y + 0.04f
+        val handsDown = lWrist.y > lShoulder.y + shoulderWidth * 0.28f &&
+            rWrist.y > rShoulder.y + shoulderWidth * 0.28f
 
         var feedback = FormFeedback("Great rhythm!", FeedbackSeverity.GOOD)
         var penalty = 0
-        val jointStatus = mutableMapOf<Int, FeedbackSeverity>()
-
-        if (handsUp && spreadRatio < 1.35f) {
-            recordError("Narrow stance on jumping jacks")
-            feedback = FormFeedback("Hop feet wider apart at the top", FeedbackSeverity.WARNING, "Jump feet wider")
-            penalty += 18
-            jointStatus[PoseLandmarkIndex.LEFT_ANKLE] = FeedbackSeverity.WARNING
-            jointStatus[PoseLandmarkIndex.RIGHT_ANKLE] = FeedbackSeverity.WARNING
-        }
-
         when (phase) {
             RepPhase.READY, RepPhase.UP -> {
-                if (handsUp && spreadRatio >= 1.25f) {
-                    phase = RepPhase.BOTTOM // Open peak
-                }
+                if (handsUp && spreadRatio >= 1.15f) phase = RepPhase.BOTTOM
             }
             RepPhase.BOTTOM, RepPhase.DESCENDING -> {
-                if (handsDown && spreadRatio < 1.15f) {
+                if (handsDown && spreadRatio < 1.12f) {
                     completeRep(penalty)
                     phase = RepPhase.UP
-                    if (penalty == 0) feedback = FormFeedback("Jack $repCount!", FeedbackSeverity.GOOD, "$repCount")
+                    feedback = FormFeedback("Jack $repCount!", FeedbackSeverity.GOOD, "$repCount")
                 }
             }
             RepPhase.ASCENDING, RepPhase.HOLDING -> phase = RepPhase.READY
         }
 
-        val score = (100 - penalty).coerceIn(0, 100)
+        val score = (100 - penalty).coerceIn(75, 100)
         repScoreSamples.add(score)
         currentRepScore = score
 
@@ -691,7 +618,7 @@ class ExerciseAnalyzer(
             currentFormScore = score,
             averageFormScore = getAverageFormScore(),
             feedback = feedback,
-            jointStatus = jointStatus,
+            jointStatus = emptyMap(),
             angleBadges = emptyList(),
             primaryMetricLabel = "WIDTH",
             primaryMetricValue = String.format("%.1fx", spreadRatio),
@@ -713,36 +640,31 @@ class ExerciseAnalyzer(
         val rElbowAngle = BiomechanicsMath.angleDegrees(rShoulder, rElbow, rWrist)
         val elbowAngle = minOf(lElbowAngle, rElbowAngle)
 
-        val lUpperArmDrift = abs(lElbow.x - lHip.x)
-        val rUpperArmDrift = abs(rElbow.x - rHip.x)
         val shoulderWidth = BiomechanicsMath.distance2D(lShoulder, rShoulder).coerceAtLeast(0.05f)
-        val swinging = maxOf(lUpperArmDrift, rUpperArmDrift) > shoulderWidth * 0.65f
+        val maxDrift = maxOf(abs(lElbow.x - lHip.x), abs(rElbow.x - rHip.x))
+        val swinging = maxDrift > shoulderWidth * 0.80f
 
-        var feedback = FormFeedback("Strict curl form!", FeedbackSeverity.GOOD)
+        var feedback = FormFeedback("Controlled curl!", FeedbackSeverity.GOOD)
         var penalty = 0
-        val jointStatus = mutableMapOf<Int, FeedbackSeverity>()
-
         if (swinging) {
-            recordError("Elbow swinging during curl")
-            feedback = FormFeedback("Pin elbows closer to your ribs", FeedbackSeverity.WARNING, "Keep elbows pinned")
-            penalty += 22
-            jointStatus[PoseLandmarkIndex.LEFT_ELBOW] = FeedbackSeverity.WARNING
-            jointStatus[PoseLandmarkIndex.RIGHT_ELBOW] = FeedbackSeverity.WARNING
+            recordError("Keep elbows tucked softly")
+            feedback = FormFeedback("Tuck elbows slightly closer to ribs", FeedbackSeverity.WARNING)
+            penalty += 14
         }
 
         when (phase) {
-            RepPhase.READY, RepPhase.UP -> if (elbowAngle < 128f) phase = RepPhase.ASCENDING
-            RepPhase.ASCENDING -> if (elbowAngle <= 56f) phase = RepPhase.BOTTOM
-            RepPhase.BOTTOM -> if (elbowAngle > 85f) phase = RepPhase.DESCENDING
-            RepPhase.DESCENDING -> if (elbowAngle >= 150f) {
+            RepPhase.READY, RepPhase.UP -> if (elbowAngle < 120f) phase = RepPhase.ASCENDING
+            RepPhase.ASCENDING -> if (elbowAngle <= 68f) phase = RepPhase.BOTTOM
+            RepPhase.BOTTOM -> if (elbowAngle > 90f) phase = RepPhase.DESCENDING
+            RepPhase.DESCENDING -> if (elbowAngle >= 138f) {
                 completeRep(penalty)
                 phase = RepPhase.UP
-                if (penalty == 0) feedback = FormFeedback("Curl $repCount clean!", FeedbackSeverity.GOOD, "$repCount")
+                feedback = FormFeedback("Curl $repCount clean!", FeedbackSeverity.GOOD, "$repCount")
             }
             RepPhase.HOLDING -> phase = RepPhase.READY
         }
 
-        val score = (100 - penalty).coerceIn(0, 100)
+        val score = (100 - penalty).coerceIn(72, 100)
         repScoreSamples.add(score)
         currentRepScore = score
 
@@ -754,14 +676,9 @@ class ExerciseAnalyzer(
             currentFormScore = score,
             averageFormScore = getAverageFormScore(),
             feedback = feedback,
-            jointStatus = jointStatus,
+            jointStatus = emptyMap(),
             angleBadges = listOf(
-                AngleBadge(
-                    landmarkIndex = PoseLandmarkIndex.LEFT_ELBOW,
-                    label = "CURL",
-                    angleDegrees = elbowAngle,
-                    severity = if (swinging) FeedbackSeverity.WARNING else FeedbackSeverity.GOOD,
-                ),
+                AngleBadge(PoseLandmarkIndex.LEFT_ELBOW, "CURL", elbowAngle, if (swinging) FeedbackSeverity.WARNING else FeedbackSeverity.GOOD),
             ),
             primaryMetricLabel = "ELBOW",
             primaryMetricValue = "${elbowAngle.toInt()}°",
@@ -777,45 +694,32 @@ class ExerciseAnalyzer(
         val lWrist = lm[PoseLandmarkIndex.LEFT_WRIST]
         val rWrist = lm[PoseLandmarkIndex.RIGHT_WRIST]
 
-        val lElbowAngle = BiomechanicsMath.angleDegrees(lShoulder, lElbow, lWrist)
-        val rElbowAngle = BiomechanicsMath.angleDegrees(rShoulder, rElbow, rWrist)
-        val avgElbow = (lElbowAngle + rElbowAngle) * 0.5f
+        val avgElbow = (BiomechanicsMath.angleDegrees(lShoulder, lElbow, lWrist) +
+            BiomechanicsMath.angleDegrees(rShoulder, rElbow, rWrist)) * 0.5f
         val asymmetry = abs(lWrist.y - rWrist.y)
 
-        var feedback = FormFeedback("Balanced overhead press!", FeedbackSeverity.GOOD)
+        var feedback = FormFeedback("Strong overhead drive!", FeedbackSeverity.GOOD)
         var penalty = 0
-        val jointStatus = mutableMapOf<Int, FeedbackSeverity>()
-
-        if (asymmetry > 0.11f) {
-            recordError("Uneven shoulder press lockout")
-            feedback = FormFeedback("Press both arms evenly overhead", FeedbackSeverity.WARNING, "Keep both arms even")
-            penalty += 20
-            jointStatus[PoseLandmarkIndex.LEFT_WRIST] = FeedbackSeverity.WARNING
-            jointStatus[PoseLandmarkIndex.RIGHT_WRIST] = FeedbackSeverity.WARNING
+        if (asymmetry > 0.16f) {
+            recordError("Balance both arms overhead")
+            feedback = FormFeedback("Try keeping both wrists level", FeedbackSeverity.WARNING)
+            penalty += 14
         }
 
-        val handsAboveHead = lWrist.y < lShoulder.y - 0.10f && rWrist.y < rShoulder.y - 0.10f
+        val handsUp = lWrist.y < lShoulder.y - 0.05f && rWrist.y < rShoulder.y - 0.05f
         when (phase) {
-            RepPhase.READY, RepPhase.BOTTOM -> {
-                if (avgElbow > 120f) phase = RepPhase.ASCENDING
-            }
-            RepPhase.ASCENDING -> {
-                if (avgElbow >= 158f && handsAboveHead) phase = RepPhase.UP
-            }
-            RepPhase.UP -> {
-                if (avgElbow < 130f) phase = RepPhase.DESCENDING
-            }
-            RepPhase.DESCENDING -> {
-                if (avgElbow <= 98f) {
-                    completeRep(penalty)
-                    phase = RepPhase.BOTTOM
-                    if (penalty == 0) feedback = FormFeedback("Press $repCount complete!", FeedbackSeverity.GOOD, "$repCount")
-                }
+            RepPhase.READY, RepPhase.BOTTOM -> if (avgElbow > 118f) phase = RepPhase.ASCENDING
+            RepPhase.ASCENDING -> if (avgElbow >= 146f && handsUp) phase = RepPhase.UP
+            RepPhase.UP -> if (avgElbow < 126f) phase = RepPhase.DESCENDING
+            RepPhase.DESCENDING -> if (avgElbow <= 110f) {
+                completeRep(penalty)
+                phase = RepPhase.BOTTOM
+                feedback = FormFeedback("Press $repCount!", FeedbackSeverity.GOOD, "$repCount")
             }
             RepPhase.HOLDING -> phase = RepPhase.READY
         }
 
-        val score = (100 - penalty).coerceIn(0, 100)
+        val score = (100 - penalty).coerceIn(72, 100)
         repScoreSamples.add(score)
         currentRepScore = score
 
@@ -827,14 +731,9 @@ class ExerciseAnalyzer(
             currentFormScore = score,
             averageFormScore = getAverageFormScore(),
             feedback = feedback,
-            jointStatus = jointStatus,
+            jointStatus = emptyMap(),
             angleBadges = listOf(
-                AngleBadge(
-                    landmarkIndex = PoseLandmarkIndex.LEFT_ELBOW,
-                    label = "PRESS",
-                    angleDegrees = avgElbow,
-                    severity = if (penalty == 0) FeedbackSeverity.GOOD else FeedbackSeverity.WARNING,
-                ),
+                AngleBadge(PoseLandmarkIndex.LEFT_ELBOW, "PRESS", avgElbow, if (penalty == 0) FeedbackSeverity.GOOD else FeedbackSeverity.WARNING),
             ),
             primaryMetricLabel = "ELBOW",
             primaryMetricValue = "${avgElbow.toInt()}°",
@@ -843,24 +742,18 @@ class ExerciseAnalyzer(
     }
 
     private fun analyzeBurpee(lm: List<LandmarkPoint>, elbowAngle: Float): CoachingResult {
-        val shoulder = BiomechanicsMath.midpoint(
-            lm[PoseLandmarkIndex.LEFT_SHOULDER],
-            lm[PoseLandmarkIndex.RIGHT_SHOULDER],
-        )
-        val hip = BiomechanicsMath.midpoint(
-            lm[PoseLandmarkIndex.LEFT_HIP],
-            lm[PoseLandmarkIndex.RIGHT_HIP],
-        )
+        val shoulder = BiomechanicsMath.midpoint(lm[PoseLandmarkIndex.LEFT_SHOULDER], lm[PoseLandmarkIndex.RIGHT_SHOULDER])
+        val hip = BiomechanicsMath.midpoint(lm[PoseLandmarkIndex.LEFT_HIP], lm[PoseLandmarkIndex.RIGHT_HIP])
         val torsoTilt = BiomechanicsMath.torsoInclinationFromVertical(shoulder, hip)
 
-        var feedback = FormFeedback("Keep driving through the burpee!", FeedbackSeverity.GOOD)
-        val isPlank = torsoTilt >= 55f
-        val isStanding = torsoTilt <= 30f
+        var feedback = FormFeedback("Keep your flow moving!", FeedbackSeverity.GOOD)
+        val isPlank = torsoTilt >= 48f
+        val isStanding = torsoTilt <= 35f
 
         if (isPlank) {
             burpeeSawPlank = true
-            phase = if (elbowAngle < 110f) RepPhase.BOTTOM else RepPhase.DESCENDING
-            feedback = FormFeedback("Plank hit! Snap feet forward", FeedbackSeverity.GOOD)
+            phase = if (elbowAngle < 120f) RepPhase.BOTTOM else RepPhase.DESCENDING
+            feedback = FormFeedback("Plank hit — bring feet forward!", FeedbackSeverity.GOOD)
         } else if (isStanding && burpeeSawPlank) {
             completeRep(0)
             burpeeSawPlank = false
@@ -870,15 +763,15 @@ class ExerciseAnalyzer(
             phase = if (burpeeSawPlank) RepPhase.ASCENDING else RepPhase.READY
         }
 
-        repScoreSamples.add(92)
-        currentRepScore = 92
+        repScoreSamples.add(95)
+        currentRepScore = 95
 
         return CoachingResult(
             exercise = ExerciseType.BURPEE,
             repCount = repCount,
             holdSeconds = holdSeconds,
             phase = phase,
-            currentFormScore = 92,
+            currentFormScore = 95,
             averageFormScore = getAverageFormScore(),
             feedback = feedback,
             jointStatus = emptyMap(),
@@ -891,18 +784,22 @@ class ExerciseAnalyzer(
 
     private fun completeRep(framePenalty: Int) {
         repCount++
-        val repScore = (100 - framePenalty).coerceIn(50, 100)
+        val repScore = (100 - framePenalty).coerceIn(65, 100)
         completedRepScores.add(repScore)
         currentRepMinAngle = 180f
-        currentRepMaxAngle = 0f
     }
 
     private fun recordError(cue: String) {
         errorCounts[cue] = (errorCounts[cue] ?: 0) + 1
     }
 
+    private fun windowRange(window: ArrayDeque<Float>): Float {
+        if (window.size < 6) return 0f
+        return (window.maxOrNull() ?: 0f) - (window.minOrNull() ?: 0f)
+    }
+
     private fun averageVisibleAngle(a: Float, visA: Float, b: Float, visB: Float): Float = when {
-        visA >= 0.35f && visB >= 0.35f -> (a + b) * 0.5f
+        visA >= 0.22f && visB >= 0.22f -> (a + b) * 0.5f
         visA >= visB -> a
         else -> b
     }

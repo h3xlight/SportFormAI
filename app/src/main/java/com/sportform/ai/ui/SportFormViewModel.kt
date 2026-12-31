@@ -14,9 +14,11 @@ import com.sportform.ai.model.ExerciseType
 import com.sportform.ai.model.FeedbackSeverity
 import com.sportform.ai.model.FormFeedback
 import com.sportform.ai.model.LandmarkPoint
+import com.sportform.ai.model.PoseModelTier
 import com.sportform.ai.model.RepPhase
 import com.sportform.ai.model.SurfaceAnalysis
 import com.sportform.ai.model.SurfaceType
+import com.sportform.ai.model.WorkoutProgram
 import com.sportform.ai.model.WorkoutSessionRecord
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -29,6 +31,8 @@ import java.util.UUID
 
 data class SportFormUiState(
     val selectedExercise: ExerciseType = ExerciseType.PUSH_UP,
+    val activeProgram: WorkoutProgram? = null,
+    val modelTier: PoseModelTier = PoseModelTier.FULL,
     val autoDetectEnabled: Boolean = false,
     val voiceEnabled: Boolean = true,
     val useFrontCamera: Boolean = true,
@@ -41,7 +45,7 @@ data class SportFormUiState(
         phase = RepPhase.READY,
         currentFormScore = 100,
         averageFormScore = 100,
-        feedback = FormFeedback("Position your full body in frame", FeedbackSeverity.GOOD),
+        feedback = FormFeedback("Position your body in frame", FeedbackSeverity.GOOD),
         jointStatus = emptyMap(),
         angleBadges = emptyList(),
         primaryMetricLabel = "ELBOW",
@@ -97,6 +101,20 @@ class SportFormViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun startProgram(program: WorkoutProgram) {
+        _uiState.update { it.copy(activeProgram = program) }
+        selectExercise(program.primaryExercise)
+    }
+
+    fun toggleModelTier() {
+        val next = if (_uiState.value.modelTier == PoseModelTier.FULL) {
+            PoseModelTier.LITE
+        } else {
+            PoseModelTier.FULL
+        }
+        _uiState.update { it.copy(modelTier = next) }
+    }
+
     fun toggleAutoDetect() {
         _uiState.update { it.copy(autoDetectEnabled = !it.autoDetectEnabled) }
     }
@@ -138,7 +156,7 @@ class SportFormViewModel(application: Application) : AndroidViewModel(applicatio
                 val elapsedSec = (now - startMs) / 1000f
                 val exercise = _uiState.value.selectedExercise
                 val fakePose = DemoPoseGenerator.generateFrame(exercise, elapsedSec)
-                onLandmarksDetected(fakePose, now, inferenceMs = 14L)
+                onLandmarksDetected(fakePose, now, inferenceMs = if (_uiState.value.modelTier == PoseModelTier.FULL) 24L else 13L)
                 delay(33L)
             }
         }
@@ -197,7 +215,7 @@ class SportFormViewModel(application: Application) : AndroidViewModel(applicatio
                     phase = RepPhase.READY,
                     currentFormScore = 100,
                     averageFormScore = 100,
-                    feedback = FormFeedback("Set reset — ready when you are", FeedbackSeverity.GOOD),
+                    feedback = FormFeedback("Ready for your next set!", FeedbackSeverity.GOOD),
                 ),
                 sessionSavedMessage = null,
             )
@@ -209,7 +227,7 @@ class SportFormViewModel(application: Application) : AndroidViewModel(applicatio
         val reps = analyzer.getRepCount()
         val holdSec = analyzer.getHoldSeconds().toInt()
         if (reps == 0 && holdSec == 0) {
-            _uiState.update { it.copy(sessionSavedMessage = "Complete at least 1 rep or hold first") }
+            _uiState.update { it.copy(sessionSavedMessage = "Finish at least 1 rep or hold first") }
             return
         }
         val durationSec = ((System.currentTimeMillis() - sessionStartMs) / 1000L).toInt().coerceAtLeast(1)
@@ -228,7 +246,7 @@ class SportFormViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update {
             it.copy(
                 history = historyStore.loadSessions(),
-                sessionSavedMessage = "Saved ${record.exercise.displayName} session!",
+                sessionSavedMessage = "Saved ${record.exercise.displayName}!",
             )
         }
     }

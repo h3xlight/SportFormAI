@@ -3,12 +3,15 @@ package com.sportform.ai.ui.components
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
@@ -37,58 +40,62 @@ fun PoseOverlayCanvas(
         }
 
         fun colorFor(severity: FeedbackSeverity?): Color = when (severity) {
-            FeedbackSeverity.ERROR -> SportColors.Error
+            FeedbackSeverity.ERROR -> SportColors.Brand
             FeedbackSeverity.WARNING -> SportColors.Warning
-            FeedbackSeverity.GOOD, null -> SportColors.Good
+            FeedbackSeverity.GOOD, null -> SportColors.Accent
         }
 
-        // Draw skeleton bone connections
+        // Draw crisp technical bones (Ice Violet neutral, Mint/Amber/Coral on status)
         PoseLandmarkIndex.SKELETON_CONNECTIONS.forEach { (startIdx, endIdx) ->
             val startLm = landmarks[startIdx]
             val endLm = landmarks[endIdx]
-            if (startLm.visibility < 0.30f || endLm.visibility < 0.30f) return@forEach
+            if (startLm.visibility < 0.22f || endLm.visibility < 0.22f) return@forEach
 
-            val boneSeverity = when {
+            val status = when {
                 jointStatus[startIdx] == FeedbackSeverity.ERROR || jointStatus[endIdx] == FeedbackSeverity.ERROR ->
                     FeedbackSeverity.ERROR
                 jointStatus[startIdx] == FeedbackSeverity.WARNING || jointStatus[endIdx] == FeedbackSeverity.WARNING ->
                     FeedbackSeverity.WARNING
-                else -> FeedbackSeverity.GOOD
+                jointStatus[startIdx] == FeedbackSeverity.GOOD && jointStatus[endIdx] == FeedbackSeverity.GOOD ->
+                    null
+                else -> null
             }
-            val color = colorFor(boneSeverity)
+            val color = when {
+                status == FeedbackSeverity.ERROR -> SportColors.Brand
+                status == FeedbackSeverity.WARNING -> SportColors.Warning
+                jointStatus[startIdx] == FeedbackSeverity.GOOD || jointStatus[endIdx] == FeedbackSeverity.GOOD -> SportColors.Good
+                else -> SportColors.Accent.copy(alpha = 0.85f)
+            }
             val p1 = toOffset(startIdx)
             val p2 = toOffset(endIdx)
 
-            // Subtle outer glow
             drawLine(
-                color = color.copy(alpha = 0.28f),
+                color = color.copy(alpha = 0.24f),
                 start = p1,
                 end = p2,
-                strokeWidth = 10.dp.toPx(),
+                strokeWidth = 9.dp.toPx(),
                 cap = StrokeCap.Round,
             )
-            // Crisp core line
             drawLine(
                 color = color,
                 start = p1,
                 end = p2,
-                strokeWidth = 3.5.dp.toPx(),
+                strokeWidth = 2.6.dp.toPx(),
                 cap = StrokeCap.Round,
             )
         }
 
-        // Draw head anchor circle
+        // Minimal target reticle around head anchor
         val nose = landmarks[PoseLandmarkIndex.NOSE]
-        if (nose.visibility >= 0.35f) {
+        if (nose.visibility >= 0.25f) {
             drawCircle(
-                color = SportColors.Accent.copy(alpha = 0.85f),
-                radius = 14.dp.toPx(),
+                color = SportColors.BoneHighlight,
+                radius = 12.dp.toPx(),
                 center = toOffset(PoseLandmarkIndex.NOSE),
-                style = Stroke(width = 2.5.dp.toPx()),
+                style = Stroke(width = 1.8.dp.toPx()),
             )
         }
 
-        // Draw joints
         val keyJoints = listOf(
             PoseLandmarkIndex.LEFT_SHOULDER, PoseLandmarkIndex.RIGHT_SHOULDER,
             PoseLandmarkIndex.LEFT_ELBOW, PoseLandmarkIndex.RIGHT_ELBOW,
@@ -99,26 +106,37 @@ fun PoseOverlayCanvas(
         )
         keyJoints.forEach { idx ->
             val lm = landmarks[idx]
-            if (lm.visibility < 0.30f) return@forEach
-            val color = colorFor(jointStatus[idx])
+            if (lm.visibility < 0.22f) return@forEach
+            val color = when (jointStatus[idx]) {
+                FeedbackSeverity.ERROR -> SportColors.Brand
+                FeedbackSeverity.WARNING -> SportColors.Warning
+                FeedbackSeverity.GOOD -> SportColors.Good
+                null -> SportColors.TextPrimary
+            }
             val center = toOffset(idx)
-            drawCircle(color = SportColors.Background, radius = 7.dp.toPx(), center = center)
-            drawCircle(color = color, radius = 5.dp.toPx(), center = center)
+            drawCircle(color = SportColors.Void, radius = 6.5.dp.toPx(), center = center)
+            drawCircle(color = color, radius = 4.dp.toPx(), center = center)
         }
 
-        // Draw angle callout badges near key joints
+        // Sharp rectilinear monospace telemetry angle callouts
         angleBadges.forEach { badge ->
             if (badge.landmarkIndex !in landmarks.indices) return@forEach
             val lm = landmarks[badge.landmarkIndex]
-            if (lm.visibility < 0.30f) return@forEach
+            if (lm.visibility < 0.22f) return@forEach
             val text = "${badge.label} ${badge.angleDegrees.toInt()}°"
-            val badgeColor = colorFor(badge.severity)
+            val badgeColor = when (badge.severity) {
+                FeedbackSeverity.ERROR -> SportColors.Brand
+                FeedbackSeverity.WARNING -> SportColors.Warning
+                FeedbackSeverity.GOOD -> SportColors.Good
+            }
             val measured = textMeasurer.measure(
                 text = text,
                 style = TextStyle(
                     color = SportColors.TextPrimary,
-                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
+                    fontFeatureSettings = "tnum",
                 ),
             )
             val pos = toOffset(badge.landmarkIndex)
@@ -127,25 +145,22 @@ fun PoseOverlayCanvas(
                 y = (pos.y - measured.size.height - 10.dp.toPx()).coerceIn(8f, (size.height - measured.size.height - 12f).coerceAtLeast(8f)),
             )
             drawRoundRect(
-                color = SportColors.Background.copy(alpha = 0.85f),
-                topLeft = topLeft - Offset(8f, 4f),
-                size = androidx.compose.ui.geometry.Size(
-                    measured.size.width + 16f,
-                    measured.size.height + 8f,
-                ),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(10f, 10f),
+                color = SportColors.Void.copy(alpha = 0.88f),
+                topLeft = topLeft - Offset(7f, 4f),
+                size = Size(measured.size.width + 14f, measured.size.height + 8f),
+                cornerRadius = CornerRadius(6f, 6f),
             )
             drawRoundRect(
-                color = badgeColor,
-                topLeft = topLeft - Offset(8f, 4f),
-                size = androidx.compose.ui.geometry.Size(
-                    measured.size.width + 16f,
-                    measured.size.height + 8f,
-                ),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(10f, 10f),
-                style = Stroke(width = 1.5.dp.toPx()),
+                color = badgeColor.copy(alpha = 0.85f),
+                topLeft = topLeft - Offset(7f, 4f),
+                size = Size(measured.size.width + 14f, measured.size.height + 8f),
+                cornerRadius = CornerRadius(6f, 6f),
+                style = Stroke(width = 1.2.dp.toPx()),
             )
             drawText(textLayoutResult = measured, topLeft = topLeft)
         }
     }
 }
+
+private val SportColors.BoneHighlight: Color
+    get() = Color(0x99F5F5F7)

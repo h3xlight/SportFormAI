@@ -14,38 +14,59 @@ import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.poselandmarker.PoseLandmarker
 import com.google.mediapipe.tasks.vision.poselandmarker.PoseLandmarkerResult
 import com.sportform.ai.model.LandmarkPoint
+import com.sportform.ai.model.PoseModelTier
 
 /**
  * Optimized wrapper around MediaPipe PoseLandmarker (33 3D landmarks) running in LIVE_STREAM mode.
- * Attempts GPU delegate first for low latency and cleanly falls back to CPU if unavailable.
+ * Defaults to the higher-accuracy BlazePose FULL pretrained weights (pose_landmarker_full.task)
+ * with live switching to LITE, GPU->CPU delegate fallback, and forgiving confidence thresholds
+ * so tracking stays locked smoothly on real phone cameras.
  */
 class PoseLandmarkerHelper(
     private val context: Context,
+    initialTier: PoseModelTier = PoseModelTier.FULL,
     private val onLandmarksDetected: (landmarks: List<LandmarkPoint>, timestampMs: Long, inferenceMs: Long) -> Unit,
     private val onSurfaceBitmapReady: (bitmap: Bitmap, timestampMs: Long) -> Unit,
     private val onError: (String) -> Unit,
 ) {
+    @Volatile
     private var poseLandmarker: PoseLandmarker? = null
 
+    var activeTier: PoseModelTier = initialTier
+        private set
+
     init {
-        setupLandmarker(preferGpu = true)
+        setupLandmarker(tier = initialTier, preferGpu = true)
     }
 
-    private fun setupLandmarker(preferGpu: Boolean) {
+    fun switchModelTier(tier: PoseModelTier) {
+        if (tier == activeTier && poseLandmarker != null) return
+        val old = poseLandmarker
+        poseLandmarker = null
+        try {
+            old?.close()
+        } catch (_: Exception) {
+        }
+        activeTier = tier
+        setupLandmarker(tier = tier, preferGpu = true)
+    }
+
+    private fun setupLandmarker(tier: PoseModelTier, preferGpu: Boolean) {
         try {
             val delegate = if (preferGpu) Delegate.GPU else Delegate.CPU
             val baseOptions = BaseOptions.builder()
                 .setDelegate(delegate)
-                .setModelAssetPath(MODEL_ASSET_PATH)
+                .setModelAssetPath(tier.assetPath)
                 .build()
 
+            // Forgiving real-world confidence thresholds prevent jittery dropouts in dim rooms or side views.
             val options = PoseLandmarker.PoseLandmarkerOptions.builder()
                 .setBaseOptions(baseOptions)
                 .setRunningMode(RunningMode.LIVE_STREAM)
                 .setNumPoses(1)
-                .setMinPoseDetectionConfidence(0.55f)
-                .setMinPosePresenceConfidence(0.55f)
-                .setMinTrackingConfidence(0.55f)
+                .setMinPoseDetectionConfidence(0.40f)
+                .setMinPosePresenceConfidence(0.40f)
+                .setMinTrackingConfidence(0.40f)
                 .setResultListener { result, _ -> handleResult(result) }
                 .setErrorListener { error ->
                     Log.e(TAG, "MediaPipe error: ${error.message}", error)
@@ -54,12 +75,13 @@ class PoseLandmarkerHelper(
                 .build()
 
             poseLandmarker = PoseLandmarker.createFromOptions(context, options)
+            Log.i(TAG, "Loaded ${tier.assetPath} using ${if (preferGpu) "GPU" else "CPU"} delegate")
         } catch (e: Exception) {
             if (preferGpu) {
-                Log.w(TAG, "GPU delegate unavailable, falling back to CPU", e)
-                setupLandmarker(preferGpu = false)
+                Log.w(TAG, "GPU delegate unavailable for ${tier.label}, falling back to CPU", e)
+                setupLandmarker(tier = tier, preferGpu = false)
             } else {
-                Log.e(TAG, "Failed to initialize PoseLandmarker", e)
+                Log.e(TAG, "Failed to initialize PoseLandmarker (${tier.label})", e)
                 onError("Could not initialize pose model: ${e.message}")
             }
         }
@@ -81,7 +103,6 @@ class PoseLandmarkerHelper(
                 mirrorHorizontally = isFrontCamera,
             )
 
-            // Share a lightweight surface-check bitmap before MediaPipe consumes the frame.
             onSurfaceBitmapReady(rotated, frameTimeMs)
 
             val mpImage: MPImage = BitmapImageBuilder(rotated).build()
@@ -133,6 +154,5 @@ class PoseLandmarkerHelper(
 
     companion object {
         private const val TAG = "PoseLandmarkerHelper"
-        const val MODEL_ASSET_PATH = "pose_landmarker_lite.task"
     }
 }

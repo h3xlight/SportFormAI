@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -24,12 +25,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sportform.ai.model.WorkoutSessionRecord
 import com.sportform.ai.ui.components.FormScoreGauge
-import com.sportform.ai.ui.components.FormTrendChart
+import com.sportform.ai.ui.components.FormSparklineChart
 import com.sportform.ai.ui.components.scoreColor
 import com.sportform.ai.ui.theme.SportColors
 import java.text.SimpleDateFormat
@@ -49,54 +51,76 @@ fun HistoryScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(SportColors.Background),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.Bottom,
             ) {
-                Text(
-                    text = "Performance",
-                    color = SportColors.TextPrimary,
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                )
+                Column {
+                    Text(
+                        text = "HEXLIGHT EDITION",
+                        color = SportColors.Accent,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Insights",
+                        color = SportColors.TextPrimary,
+                        style = MaterialTheme.typography.displayMedium,
+                    )
+                }
                 if (sessions.isNotEmpty()) {
                     TextButton(onClick = onClearHistory) {
-                        Text("Clear", color = SportColors.Error, fontSize = 13.sp)
+                        Text("Clear", color = SportColors.Brand, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(6.dp))
+        }
 
-            // Hero Form Mastery card
+        // Oversized focal metric card
+        item {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
+                    .clip(RoundedCornerShape(26.dp))
                     .background(
                         Brush.linearGradient(
-                            colors = listOf(Color(0xFF10241D), Color(0xFF121826)),
+                            colors = listOf(Color(0xFF191529), Color(0xFF1D1518)),
                         ),
                     )
-                    .border(1.dp, SportColors.Border, RoundedCornerShape(20.dp))
-                    .padding(18.dp),
+                    .border(1.dp, SportColors.Border, RoundedCornerShape(26.dp))
+                    .padding(20.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Column {
+                    Text(
+                        text = "TOTAL REPS",
+                        color = SportColors.Brand,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                    Text(
+                        text = "$totalReps",
+                        color = SportColors.TextPrimary,
+                        style = MaterialTheme.typography.displayLarge,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "${sessions.size} saved sessions",
+                        color = SportColors.TextSecondary,
+                        fontSize = 12.sp,
+                    )
+                }
                 FormScoreGauge(
                     score = avgScore,
                     size = 86.dp,
-                    strokeWidth = 7.dp,
+                    strokeWidth = 6.dp,
                     label = "AVG FORM",
                 )
-                Spacer(modifier = Modifier.width(18.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    HeroMiniStat("SESSIONS", "${sessions.size}", SportColors.TextPrimary)
-                    HeroMiniStat("TOTAL REPS", "$totalReps", SportColors.Good)
-                }
             }
         }
 
@@ -111,20 +135,28 @@ fun HistoryScreen(
                         .padding(16.dp),
                 ) {
                     Text(
-                        text = "FORM SCORE TREND",
-                        color = SportColors.TextSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
+                        text = "FORM TRAJECTORY",
+                        color = SportColors.Accent,
+                        style = MaterialTheme.typography.labelSmall,
                     )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    FormTrendChart(
+                    Spacer(modifier = Modifier.height(14.dp))
+                    FormSparklineChart(
                         sessions = sessions,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(92.dp),
+                            .height(104.dp),
                     )
                 }
             }
+        }
+
+        item {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = "RECENT SESSIONS",
+                color = SportColors.TextSecondary,
+                style = MaterialTheme.typography.labelSmall,
+            )
         }
 
         if (sessions.isEmpty()) {
@@ -135,103 +167,72 @@ fun HistoryScreen(
                         .clip(RoundedCornerShape(18.dp))
                         .background(SportColors.Surface)
                         .border(1.dp, SportColors.Border, RoundedCornerShape(18.dp))
-                        .padding(vertical = 40.dp, horizontal = 20.dp),
+                        .padding(vertical = 36.dp, horizontal = 20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        text = "No saved workouts yet",
+                        text = "Your timeline starts here",
                         color = SportColors.TextPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleMedium,
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Finish a set on the Coach tab and tap Save to build your form trend chart.",
+                        text = "Save a set from the Coach screen to unlock your live form trajectory chart.",
                         color = SportColors.TextSecondary,
-                        fontSize = 13.sp,
+                        style = MaterialTheme.typography.bodyMedium,
                     )
                 }
             }
         } else {
             items(sessions, key = { it.id }) { session ->
                 val color = scoreColor(session.averageFormScore)
-                Column(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(SportColors.Surface)
-                        .border(1.dp, SportColors.Border, RoundedCornerShape(16.dp))
+                        .border(1.dp, SportColors.Border, RoundedCornerShape(12.dp))
                         .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                    Box(
+                        modifier = Modifier
+                            .width(3.dp)
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(color),
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = session.exercise.displayName,
                             color = SportColors.TextPrimary,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.titleMedium,
                         )
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(color.copy(alpha = 0.16f))
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
-                        ) {
+                        val metric = if (session.exercise.isHoldExercise) "${session.holdSeconds}s hold" else "${session.totalReps} reps"
+                        Text(
+                            text = "$metric · ${dateFormatter.format(Date(session.timestampMillis))}",
+                            color = SportColors.TextSecondary,
+                            fontSize = 11.sp,
+                        )
+                        session.topErrorCue?.let { cue ->
                             Text(
-                                text = "${session.averageFormScore}%",
-                                color = color,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold,
+                                text = "Tip: $cue",
+                                color = SportColors.Warning,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    val metricText = if (session.exercise.isHoldExercise) {
-                        "${session.holdSeconds}s hold"
-                    } else {
-                        "${session.totalReps} reps"
-                    }
                     Text(
-                        text = "$metricText · ${session.durationSeconds}s · ${dateFormatter.format(Date(session.timestampMillis))}",
-                        color = SportColors.TextSecondary,
-                        fontSize = 12.sp,
+                        text = "${session.averageFormScore}%",
+                        color = color,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.ExtraBold,
                     )
-                    session.topErrorCue?.let { cue ->
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "Focus cue: $cue",
-                            color = SportColors.Warning,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun HeroMiniStat(
-    label: String,
-    value: String,
-    valueColor: Color,
-) {
-    Column {
-        Text(
-            text = label,
-            color = SportColors.TextSecondary,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-        )
-        Text(
-            text = value,
-            color = valueColor,
-            fontSize = 22.sp,
-            fontWeight = FontWeight.ExtraBold,
-        )
     }
 }

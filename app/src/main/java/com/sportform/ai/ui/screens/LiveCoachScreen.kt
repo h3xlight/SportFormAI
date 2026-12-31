@@ -6,8 +6,15 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,26 +34,28 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Grass
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
-import androidx.compose.material.icons.filled.VolumeOff
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Surface
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -55,6 +64,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -64,6 +74,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.sportform.ai.model.ExerciseType
 import com.sportform.ai.model.FeedbackSeverity
+import com.sportform.ai.model.PoseModelTier
+import com.sportform.ai.model.RepPhase
 import com.sportform.ai.model.SurfaceType
 import com.sportform.ai.ui.SportFormUiState
 import com.sportform.ai.ui.components.FormScoreGauge
@@ -80,6 +92,7 @@ fun LiveCoachScreen(
     hasCameraPermission: Boolean,
     onRequestPermission: () -> Unit,
     onSelectExercise: (ExerciseType) -> Unit,
+    onToggleModelTier: () -> Unit,
     onToggleAutoDetect: () -> Unit,
     onToggleVoice: () -> Unit,
     onFlipCamera: () -> Unit,
@@ -94,7 +107,7 @@ fun LiveCoachScreen(
         targetValue = when (uiState.coaching.feedback.severity) {
             FeedbackSeverity.GOOD -> SportColors.Good
             FeedbackSeverity.WARNING -> SportColors.Warning
-            FeedbackSeverity.ERROR -> SportColors.Error
+            FeedbackSeverity.ERROR -> SportColors.Brand
         },
         label = "feedbackColor",
     )
@@ -102,40 +115,36 @@ fun LiveCoachScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(SportColors.Background),
+            .background(SportColors.Void),
     ) {
-        // Camera background OR stylized athletic studio backdrop in Demo mode
+        // Camera background OR warm-obsidian studio backdrop in Demo mode
         if (uiState.demoModeEnabled) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(Color(0xFF0A1420), Color(0xFF0E211A), Color(0xFF090D12)),
+                            colors = listOf(Color(0xFF14111E), Color(0xFF10131C), SportColors.Void),
                         ),
                     ),
             )
         } else if (hasCameraPermission) {
             CameraPreviewWithPose(
+                modelTier = uiState.modelTier,
                 useFrontCamera = uiState.useFrontCamera,
                 onLandmarksDetected = onLandmarksDetected,
                 onSurfaceFrame = onSurfaceFrame,
                 onCameraError = onCameraError,
             )
         } else {
-            PermissionPromptOverlay(
+            WelcomeLaunchBackdrop(
                 onRequestPermission = onRequestPermission,
                 onStartDemo = { onToggleDemo(true) },
             )
         }
 
-        // Subtle biomechanics viewfinder frame
-        ViewfinderBrackets(
-            color = feedbackColor,
-            modifier = Modifier.fillMaxSize(),
-        )
-
-        // Real-time 33-point skeleton & joint angle badges
+        // Minimal viewfinder reticle & dual-tone 33-point skeleton
+        ViewfinderBrackets(color = feedbackColor, modifier = Modifier.fillMaxSize())
         PoseOverlayCanvas(
             landmarks = uiState.landmarks,
             jointStatus = uiState.coaching.jointStatus,
@@ -143,7 +152,7 @@ fun LiveCoachScreen(
             modifier = Modifier.fillMaxSize(),
         )
 
-        // Top gradient scrim
+        // Atmospheric top & bottom scrims
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -151,64 +160,92 @@ fun LiveCoachScreen(
                 .align(Alignment.TopCenter)
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(SportColors.Background.copy(alpha = 0.88f), Color.Transparent),
+                        listOf(SportColors.Void.copy(alpha = 0.88f), Color.Transparent),
                     ),
                 ),
         )
-
-        // Bottom gradient scrim
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(250.dp)
+                .height(275.dp)
                 .align(Alignment.BottomCenter)
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, SportColors.Background.copy(alpha = 0.96f)),
+                        listOf(Color.Transparent, SportColors.Void.copy(alpha = 0.96f)),
                     ),
                 ),
         )
 
-        // Top HUD
+        // Top telemetry header + compact exercise pills
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SurfaceBadge(
-                    surface = uiState.surface.type,
-                    latencyMs = uiState.inferenceLatencyMs,
-                    demoMode = uiState.demoModeEnabled,
-                )
+                // Model tier & latency chip (tap to toggle FULL vs LITE pretrained weights)
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(SportColors.Surface.copy(alpha = 0.86f))
+                        .border(1.dp, SportColors.Border, RoundedCornerShape(999.dp))
+                        .clickable { onToggleModelTier() }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Memory,
+                        contentDescription = "Switch pose model",
+                        tint = SportColors.Accent,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = if (uiState.demoModeEnabled) "DEMO · ${uiState.modelTier.label}" else uiState.modelTier.label,
+                        color = SportColors.TextPrimary,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                    if (uiState.inferenceLatencyMs > 0L) {
+                        Text(
+                            text = "${uiState.inferenceLatencyMs}ms",
+                            color = SportColors.TextSecondary,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp,
+                        )
+                    }
+                }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    HudIconButton(
+                    StudioIconButton(
                         active = uiState.autoDetectEnabled,
+                        activeColor = SportColors.Accent,
                         icon = Icons.Default.AutoAwesome,
                         contentDescription = "Auto-detect exercise",
                         onClick = onToggleAutoDetect,
                     )
-                    HudIconButton(
+                    StudioIconButton(
                         active = uiState.voiceEnabled,
-                        icon = if (uiState.voiceEnabled) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
+                        activeColor = SportColors.Good,
+                        icon = if (uiState.voiceEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
                         contentDescription = "Toggle voice coach",
                         onClick = onToggleVoice,
                     )
-                    HudIconButton(
+                    StudioIconButton(
                         active = uiState.demoModeEnabled,
+                        activeColor = SportColors.Brand,
                         icon = Icons.Default.PlayArrow,
                         contentDescription = "Toggle demo mode",
                         onClick = { onToggleDemo(!uiState.demoModeEnabled) },
                     )
                     if (!uiState.demoModeEnabled && hasCameraPermission) {
-                        HudIconButton(
+                        StudioIconButton(
                             active = false,
+                            activeColor = SportColors.TextPrimary,
                             icon = Icons.Default.Cameraswitch,
                             contentDescription = "Flip camera",
                             onClick = onFlipCamera,
@@ -219,66 +256,64 @@ fun LiveCoachScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Exercise selector chips with icons
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 ExerciseType.entries.forEach { exercise ->
                     val selected = exercise == uiState.selectedExercise
-                    Surface(
-                        color = if (selected) SportColors.Good else SportColors.Surface.copy(alpha = 0.85f),
-                        shape = RoundedCornerShape(20.dp),
+                    Row(
                         modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                if (selected) SportColors.Brand
+                                else SportColors.Surface.copy(alpha = 0.78f),
+                            )
                             .border(
-                                width = 1.dp,
-                                color = if (selected) SportColors.Good else SportColors.Border,
-                                shape = RoundedCornerShape(20.dp),
+                                1.dp,
+                                if (selected) SportColors.Brand else SportColors.Border,
+                                RoundedCornerShape(999.dp),
                             )
-                            .clickable { onSelectExercise(exercise) },
+                            .clickable { onSelectExercise(exercise) }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Icon(
-                                imageVector = exerciseIcon(exercise),
-                                contentDescription = null,
-                                tint = if (selected) Color(0xFF051A0F) else SportColors.TextSecondary,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = exercise.displayName,
-                                color = if (selected) Color(0xFF051A0F) else SportColors.TextPrimary,
-                                fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            )
-                        }
+                        Icon(
+                            imageVector = exerciseIcon(exercise),
+                            contentDescription = null,
+                            tint = if (selected) SportColors.Void else SportColors.TextSecondary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = exercise.shortName,
+                            color = if (selected) SportColors.Void else SportColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+                        )
                     }
                 }
             }
         }
 
-        // Bottom Coaching HUD
+        // Bottom HERO Rep Counter & Coaching Dock
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
-                .animateContentSize()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 14.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            // Surface chip (Grass / Outdoor / Indoor / Low Light)
             if (uiState.surface.type != SurfaceType.UNKNOWN) {
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(SportColors.Surface.copy(alpha = 0.84f))
-                        .border(1.dp, SportColors.Border, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(SportColors.Surface.copy(alpha = 0.80f))
+                        .border(1.dp, SportColors.Border, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
@@ -290,7 +325,7 @@ fun LiveCoachScreen(
                         },
                         contentDescription = null,
                         tint = if (uiState.surface.type == SurfaceType.GRASS) SportColors.Grass else SportColors.Accent,
-                        modifier = Modifier.size(15.dp),
+                        modifier = Modifier.size(14.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
@@ -303,117 +338,131 @@ fun LiveCoachScreen(
                 }
             }
 
-            // Live form correction banner
+            // Friendly coaching cue bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(feedbackColor.copy(alpha = 0.16f))
-                    .border(1.5.dp, feedbackColor.copy(alpha = 0.80f), RoundedCornerShape(14.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(feedbackColor.copy(alpha = 0.14f))
+                    .border(1.dp, feedbackColor.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    imageVector = when (uiState.coaching.feedback.severity) {
-                        FeedbackSeverity.GOOD -> Icons.Default.CheckCircle
-                        else -> Icons.Default.Warning
+                    imageVector = if (uiState.coaching.feedback.severity == FeedbackSeverity.GOOD) {
+                        Icons.Default.CheckCircle
+                    } else {
+                        Icons.Default.Warning
                     },
                     contentDescription = null,
                     tint = feedbackColor,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(18.dp),
                 )
-                Spacer(modifier = Modifier.width(10.dp))
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = uiState.coaching.feedback.message,
                     color = SportColors.TextPrimary,
-                    fontSize = 14.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(modifier = Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(SportColors.Background.copy(alpha = 0.6f))
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                ) {
-                    Text(
-                        text = uiState.coaching.phase.label,
-                        color = feedbackColor,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                    )
-                }
             }
 
-            // Main athletic telemetry dock: Reps/Hold | Form Arc Gauge | Primary Angle | Actions
-            Row(
+            // HERO Rep Counter Card (Focal Point!)
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
+                    .clip(RoundedCornerShape(24.dp))
                     .background(SportColors.Surface.copy(alpha = 0.94f))
-                    .border(1.dp, SportColors.Border, RoundedCornerShape(20.dp))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                    .border(1.dp, SportColors.Border, RoundedCornerShape(24.dp))
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
-                if (uiState.selectedExercise.isHoldExercise) {
-                    MetricCell(
-                        label = "HOLD",
-                        value = "${uiState.coaching.holdSeconds.toInt()}s",
-                        valueColor = SportColors.Good,
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // Oversized animated rep/hold hero counter
+                    Column {
+                        Text(
+                            text = if (uiState.selectedExercise.isHoldExercise) "HOLD TIME" else "REPS",
+                            color = SportColors.Brand,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                        val counterValue = if (uiState.selectedExercise.isHoldExercise) {
+                            "${uiState.coaching.holdSeconds.toInt()}s"
+                        } else {
+                            "${uiState.coaching.repCount}"
+                        }
+                        AnimatedContent(
+                            targetState = counterValue,
+                            transitionSpec = {
+                                (slideInVertically(spring(stiffness = Spring.StiffnessMediumLow)) { -it / 2 } + fadeIn()) togetherWith
+                                    (slideOutVertically { it / 2 } + fadeOut())
+                            },
+                            label = "heroCounter",
+                        ) { countText ->
+                            Text(
+                                text = countText,
+                                color = SportColors.TextPrimary,
+                                style = MaterialTheme.typography.displayLarge,
+                            )
+                        }
+                    }
+
+                    // Thin-stroke radial Form Score Gauge
+                    FormScoreGauge(
+                        score = uiState.coaching.currentFormScore,
+                        size = 72.dp,
+                        strokeWidth = 5.5.dp,
                     )
-                } else {
-                    MetricCell(
-                        label = "REPS",
-                        value = "${uiState.coaching.repCount}",
-                        valueColor = SportColors.Good,
-                    )
+
+                    // Primary joint angle + quick actions
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = uiState.coaching.primaryMetricLabel,
+                            color = SportColors.Accent,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                        Text(
+                            text = uiState.coaching.primaryMetricValue,
+                            color = SportColors.TextPrimary,
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            IconButton(
+                                onClick = onResetSet,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(SportColors.SurfaceElevated),
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Reset", tint = SportColors.TextSecondary, modifier = Modifier.size(16.dp))
+                            }
+                            IconButton(
+                                onClick = onSaveSession,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(SportColors.Brand),
+                            ) {
+                                Icon(Icons.Default.Save, contentDescription = "Save", tint = SportColors.Void, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
                 }
 
-                FormScoreGauge(
-                    score = uiState.coaching.currentFormScore,
-                    size = 62.dp,
-                    strokeWidth = 6.dp,
-                )
+                Spacer(modifier = Modifier.height(10.dp))
 
-                MetricCell(
-                    label = uiState.coaching.primaryMetricLabel,
-                    value = uiState.coaching.primaryMetricValue,
-                    valueColor = SportColors.Accent,
+                // 4-step live phase tracker bar
+                PhaseProgressStrip(
+                    currentPhase = uiState.coaching.phase,
+                    isHold = uiState.selectedExercise.isHoldExercise,
                 )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    IconButton(
-                        onClick = onResetSet,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(SportColors.SurfaceElevated),
-                    ) {
-                        Icon(
-                            Icons.Default.Refresh,
-                            contentDescription = "Reset set",
-                            tint = SportColors.TextSecondary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    IconButton(
-                        onClick = onSaveSession,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(SportColors.Good.copy(alpha = 0.18f)),
-                    ) {
-                        Icon(
-                            Icons.Default.Save,
-                            contentDescription = "Save session",
-                            tint = SportColors.Good,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
             }
 
             uiState.sessionSavedMessage?.let { msg ->
@@ -421,7 +470,7 @@ fun LiveCoachScreen(
                     text = msg,
                     color = SportColors.Good,
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
                     modifier = Modifier.align(Alignment.CenterHorizontally),
                 )
             }
@@ -430,7 +479,53 @@ fun LiveCoachScreen(
 }
 
 @Composable
+private fun PhaseProgressStrip(
+    currentPhase: RepPhase,
+    isHold: Boolean,
+) {
+    val steps = if (isHold) {
+        listOf(RepPhase.READY, RepPhase.HOLDING)
+    } else {
+        listOf(RepPhase.UP, RepPhase.DESCENDING, RepPhase.BOTTOM, RepPhase.ASCENDING)
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        steps.forEach { step ->
+            val active = step == currentPhase
+            val activeColor = when (step) {
+                RepPhase.BOTTOM, RepPhase.HOLDING -> SportColors.Good
+                RepPhase.DESCENDING, RepPhase.ASCENDING -> SportColors.Accent
+                else -> SportColors.Brand
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(if (active) activeColor else SportColors.Border),
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = step.label,
+                    color = if (active) SportColors.TextPrimary else SportColors.TextSecondary.copy(alpha = 0.6f),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 9.sp,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun CameraPreviewWithPose(
+    modelTier: PoseModelTier,
     useFrontCamera: Boolean,
     onLandmarksDetected: (List<com.sportform.ai.model.LandmarkPoint>, Long, Long) -> Unit,
     onSurfaceFrame: (android.graphics.Bitmap, Long) -> Unit,
@@ -451,10 +546,16 @@ private fun CameraPreviewWithPose(
     val landmarkerHelper = remember(context) {
         PoseLandmarkerHelper(
             context = context,
+            initialTier = modelTier,
             onLandmarksDetected = onLandmarksDetected,
             onSurfaceBitmapReady = onSurfaceFrame,
             onError = onCameraError,
         )
+    }
+
+    // Live switch between FULL (9MB) and LITE (5.6MB) pretrained weights
+    LaunchedEffect(modelTier) {
+        landmarkerHelper.switchModelTier(modelTier)
     }
 
     DisposableEffect(useFrontCamera, lifecycleOwner) {
@@ -476,12 +577,7 @@ private fun CameraPreviewWithPose(
                     }
                 }
 
-            val selector = if (useFrontCamera) {
-                CameraSelector.DEFAULT_FRONT_CAMERA
-            } else {
-                CameraSelector.DEFAULT_BACK_CAMERA
-            }
-
+            val selector = if (useFrontCamera) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
             try {
                 cameraProvider.unbindAll()
                 cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, analyzer)
@@ -505,105 +601,40 @@ private fun CameraPreviewWithPose(
         }
     }
 
-    AndroidView(
-        factory = { previewView },
-        modifier = Modifier.fillMaxSize(),
-    )
+    AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
 }
 
 @Composable
-private fun SurfaceBadge(
-    surface: SurfaceType,
-    latencyMs: Long,
-    demoMode: Boolean,
-) {
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(SportColors.Surface.copy(alpha = 0.88f))
-            .border(1.dp, SportColors.Border, RoundedCornerShape(20.dp))
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(if (demoMode) SportColors.Accent else SportColors.Good),
-        )
-        Text(
-            text = if (demoMode) "DEMO · ${surface.label}" else surface.label,
-            color = SportColors.TextPrimary,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-        )
-        if (latencyMs > 0L) {
-            Text(
-                text = "${latencyMs}ms",
-                color = SportColors.TextSecondary,
-                fontSize = 10.sp,
-            )
-        }
-    }
-}
-
-@Composable
-private fun HudIconButton(
+private fun StudioIconButton(
     active: Boolean,
+    activeColor: Color,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     contentDescription: String,
     onClick: () -> Unit,
 ) {
     Box(
         modifier = Modifier
-            .size(36.dp)
+            .size(34.dp)
             .clip(CircleShape)
             .background(
-                if (active) SportColors.Good.copy(alpha = 0.22f)
-                else SportColors.Surface.copy(alpha = 0.82f),
+                if (active) activeColor.copy(alpha = 0.22f)
+                else SportColors.Surface.copy(alpha = 0.80f),
             )
-            .border(
-                width = 1.dp,
-                color = if (active) SportColors.Good else SportColors.Border,
-                shape = CircleShape,
-            )
+            .border(1.dp, if (active) activeColor else SportColors.Border, CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (active) SportColors.Good else SportColors.TextPrimary,
-            modifier = Modifier.size(18.dp),
+            tint = if (active) activeColor else SportColors.TextPrimary,
+            modifier = Modifier.size(16.dp),
         )
     }
 }
 
 @Composable
-private fun MetricCell(
-    label: String,
-    value: String,
-    valueColor: Color,
-) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(
-            text = value,
-            color = valueColor,
-            fontSize = 26.sp,
-            fontWeight = FontWeight.ExtraBold,
-        )
-        Text(
-            text = label,
-            color = SportColors.TextSecondary,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-        )
-    }
-}
-
-@Composable
-private fun PermissionPromptOverlay(
+private fun WelcomeLaunchBackdrop(
     onRequestPermission: () -> Unit,
     onStartDemo: () -> Unit,
 ) {
@@ -612,7 +643,7 @@ private fun PermissionPromptOverlay(
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(Color(0xFF0A1624), Color(0xFF0C1F18), SportColors.Background),
+                    listOf(Color(0xFF191224), SportColors.Background, SportColors.Void),
                 ),
             ),
         contentAlignment = Alignment.Center,
@@ -620,43 +651,48 @@ private fun PermissionPromptOverlay(
         Column(
             modifier = Modifier
                 .padding(24.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(SportColors.Surface.copy(alpha = 0.92f))
-                .border(1.dp, SportColors.Border, RoundedCornerShape(24.dp))
+                .clip(RoundedCornerShape(28.dp))
+                .background(SportColors.Surface.copy(alpha = 0.94f))
+                .border(1.dp, SportColors.Border, RoundedCornerShape(28.dp))
                 .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            FormScoreGauge(score = 96, size = 84.dp, strokeWidth = 7.dp, label = "AI POSE")
-            Spacer(modifier = Modifier.height(14.dp))
             Text(
-                text = "SportForm AI",
+                text = "PULSEFORM · HEXLIGHT",
+                color = SportColors.Brand,
+                style = MaterialTheme.typography.labelSmall,
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            FormScoreGauge(score = 94, size = 88.dp, strokeWidth = 6.dp, label = "FULL 3D")
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = "Count every rep.\nFix form naturally.",
                 color = SportColors.TextPrimary,
-                fontSize = 26.sp,
-                fontWeight = FontWeight.ExtraBold,
+                style = MaterialTheme.typography.headlineMedium,
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Real-time 33-point MediaPipe biomechanics coaching, rep counting, form correction & grass surface detection — 100% on-device.",
+                text = "Powered by BlazePose Full 3D pretrained weights, forgiving real-world tracking, voice coaching & grass surface detection.",
                 color = SportColors.TextSecondary,
-                fontSize = 13.sp,
+                style = MaterialTheme.typography.bodyMedium,
             )
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(22.dp))
             Button(
                 onClick = onRequestPermission,
-                colors = ButtonDefaults.buttonColors(containerColor = SportColors.Good),
+                colors = ButtonDefaults.buttonColors(containerColor = SportColors.Brand),
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().height(48.dp),
             ) {
-                Text("Enable Camera Coach", color = Color(0xFF051A0F), fontWeight = FontWeight.Bold)
+                Text("Start Camera Coach", color = SportColors.Void, fontWeight = FontWeight.ExtraBold)
             }
             Spacer(modifier = Modifier.height(8.dp))
             Button(
                 onClick = onStartDemo,
                 colors = ButtonDefaults.buttonColors(containerColor = SportColors.SurfaceElevated),
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().height(46.dp),
             ) {
-                Text("Try Interactive Demo Mode", color = SportColors.Accent, fontWeight = FontWeight.SemiBold)
+                Text("Open Interactive Demo", color = SportColors.Accent, fontWeight = FontWeight.Bold)
             }
         }
     }
